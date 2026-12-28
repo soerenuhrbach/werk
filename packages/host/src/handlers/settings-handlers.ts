@@ -858,6 +858,7 @@ export function settingsHandlers(
           minimalReasoning(config),
           {
             model: apiKey,
+            ...(connection.keys.claudeCode ? {claudeCode: true} : {}),
             ...(connection.keys.headers
               ? {headers: connection.keys.headers}
               : {}),

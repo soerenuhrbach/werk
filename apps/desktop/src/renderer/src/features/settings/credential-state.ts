@@ -53,6 +53,7 @@ export function modelAuthBadge(
   const cred = credentials.find(c => c.id === model.credentialId);
   if (!cred) return null;
 
+  if (cred.authKind === 'claude-code-key') return 'Claude Code';
   if (cred.isLocal) return 'Local';
   if (cred.authKind === 'claude-subscription') return 'Claude plan';
   if (cred.authKind === 'chatgpt-subscription') return 'ChatGPT plan';
@@ -78,6 +79,7 @@ export function modelGroupLabel(
   const cred = credentials.find(c => c.id === model.credentialId);
   if (!cred) return model.providerName;
 
+  if (cred.authKind === 'claude-code-key') return 'Claude Code';
   if (cred.authKind === 'claude-subscription') return 'Claude plan';
   if (cred.authKind === 'chatgpt-subscription') return 'ChatGPT plan';
 
@@ -98,6 +100,7 @@ export function credentialAuthBadge(
   cred: CredentialSummary,
   credentials: readonly CredentialSummary[],
 ): string | null {
+  if (cred.authKind === 'claude-code-key') return 'Claude Code';
   if (cred.isLocal) return 'Local';
   if (cred.authKind === 'claude-subscription') return 'Claude plan';
   if (cred.authKind === 'chatgpt-subscription') return 'ChatGPT plan';

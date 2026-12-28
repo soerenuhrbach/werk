@@ -18,6 +18,8 @@ interface AdapterOptions {
   location?: string;
   /** Subscription transport (e.g. local Claude Code CLI or ChatGPT OAuth). */
   subscription?: ModelSubscription;
+  /** Send requests through the local Claude Code CLI, with `apiKey` and `baseURL`. */
+  claudeCode?: boolean;
   /** Whether the OpenAI-compatible server supports json_schema structured outputs. */
   supportsStructuredOutputs?: boolean;
   providerName: string;

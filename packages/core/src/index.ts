@@ -136,6 +136,7 @@ export {
   claudeChildEnv,
   claudeCliAuthSchema,
   claudeCliRefresh,
+  claudeCodeEndpointProblem,
   claudeInstallHint,
   claudeInvocation,
   claudePickerModels,
@@ -143,6 +144,7 @@ export {
   createClaudeCodeFetch,
   discoverClaudeSubscriptionModels,
   inspectClaudeCliSession,
+  isClaudePlanToken,
   parseClaudeCliAuth,
   resolveClaudeCli,
 } from './intelligence/models/subscriptions/claude-cli.ts';

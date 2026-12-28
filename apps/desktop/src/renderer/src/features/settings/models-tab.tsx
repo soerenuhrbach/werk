@@ -1019,12 +1019,18 @@ function connectedDetail(c: CredentialSummary) {
         ? c.accountEmail
           ? `ChatGPT plan · ${c.accountEmail}`
           : 'ChatGPT plan'
-        : null;
+        : c.authKind === 'claude-code-key'
+          ? 'Claude Code'
+          : null;
 
   return [
     `${count} ${count === 1 ? 'model' : 'models'}`,
     sub,
-    c.providerId === CUSTOM || c.providerId === 'bifrost' ? host : null,
+    c.providerId === CUSTOM ||
+    c.providerId === 'bifrost' ||
+    c.authKind === 'claude-code-key'
+      ? host
+      : null,
   ]
     .filter(Boolean)
     .join(' · ');

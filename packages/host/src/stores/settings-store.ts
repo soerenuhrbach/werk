@@ -12,6 +12,7 @@ import {
   chatGptOAuthSchema,
   chatgptRefresh,
   claudeCliAuthSchema,
+  claudeCodeEndpointProblem,
   configFromBifrostModel,
   configFromOpenAICompatibleModel,
   isBifrostChatModel,
@@ -23,6 +24,7 @@ import {
   findApiKey,
   HARNESS_DEFAULTS,
   isBifrostAdapterSupported,
+  isClaudePlanToken,
   isKeylessOpenAICompatible,
   isLocalBaseURL,
   isLocalProvider,
@@ -1157,6 +1159,7 @@ export class SettingsStore {
     );
 
     if (!credential) return {config: model, keys: {}, env: process.env};
+    if (!this.isUsableHere(credential)) return undefined;
 
     if (
       credential.authKind === 'claude-subscription' ||
@@ -1188,6 +1191,9 @@ export class SettingsStore {
       config: {...model, adapter, baseURL},
       keys: {
         model: apiKey,
+        ...(credential.authKind === 'claude-code-key'
+          ? {claudeCode: true}
+          : {}),
         ...(headers ? {headers} : {}),
         ...(credential.adapter === 'google-vertex' && !apiKey
           ? {project: credential.project, location: credential.location}
@@ -1389,6 +1395,16 @@ export class SettingsStore {
       );
     }
 
+    if (input.authKind === 'claude-code-key') {
+      if (input.providerId !== 'anthropic')
+        throw new Error('Claude Code only connects to Anthropic models.');
+      if (!this.ownMachine)
+        throw new Error(
+          'Claude Code connections are only available on your own computer.',
+        );
+      this.assertClaudeCodeEndpoint(input.baseURL?.trim(), input.headers);
+    }
+
     const rawBaseURL = input.baseURL?.trim() || provider?.baseURL;
     const baseURL =
       rawBaseURL && input.providerId === BIFROST_PROVIDER_ID
@@ -1416,6 +1432,9 @@ export class SettingsStore {
       providerId: input.providerId,
       adapter,
       baseURL,
+      ...(input.authKind
+        ? {authKind: input.authKind, hostId: this.installHostId}
+        : {}),
       ...(project ? {project} : {}),
       ...(location ? {location} : {}),
     };
@@ -1682,8 +1701,27 @@ export class SettingsStore {
     this.save();
   }
 
-  private isLocalSubscriptionUsable(credential: StoredCredential): boolean {
-    if (credential.authKind !== 'claude-subscription') return true;
+  private assertClaudeCodeEndpoint(
+    baseURL: string | undefined,
+    headers: Record<string, string> | undefined,
+  ): void {
+    if (!baseURL) throw new Error('Enter the base URL Claude Code should use.');
+    const problem = claudeCodeEndpointProblem(baseURL);
+    if (problem) throw new Error(problem);
+
+    if (Object.values(headers ?? {}).some(isClaudePlanToken))
+      throw new Error('A Claude sign-in is never sent to a custom endpoint.');
+  }
+
+  /** Whether this host can use a credential: ones that go through the Claude Code CLI only work where they were added. */
+  private isUsableHere(credential: StoredCredential): boolean {
+    if (
+      credential.authKind !== 'claude-subscription' &&
+      credential.authKind !== 'claude-code-key'
+    ) {
+      return true;
+    }
+
     if (!this.ownMachine) return false;
 
     if (credential.hostId && credential.hostId !== this.installHostId) {
@@ -1697,7 +1735,7 @@ export class SettingsStore {
     credential: StoredCredential,
   ): ModelSubscription | undefined {
     if (credential.authKind === 'claude-subscription') {
-      if (!this.isLocalSubscriptionUsable(credential)) return undefined;
+      if (!this.isUsableHere(credential)) return undefined;
 
       const parsed = claudeCliAuthSchema.safeParse(
         this.subscriptionSecret(credential.id),
@@ -1796,6 +1834,7 @@ export class SettingsStore {
       return Boolean(this.subscriptionFor(c));
     }
 
+    if (c && !this.isUsableHere(c)) return false;
     if (this.decrypt(this.auth.credentials?.[id])) return true;
 
     return Boolean(
@@ -1836,6 +1875,16 @@ export class SettingsStore {
 
     const nextHeaders =
       u.headers !== undefined ? validateCustomHeaders(u.headers) : undefined;
+
+    if (
+      credential.authKind === 'claude-code-key' &&
+      (u.baseURL !== undefined || nextHeaders)
+    ) {
+      this.assertClaudeCodeEndpoint(
+        u.baseURL?.trim() ?? credential.baseURL,
+        nextHeaders,
+      );
+    }
 
     // Validate all inputs before mutating the credential so a rejected update never leaves partial state behind.
     let nextBaseURL: string | undefined = credential.baseURL;
@@ -2463,7 +2512,8 @@ export class SettingsStore {
           c.authKind === 'claude-subscription' ||
           c.authKind === 'chatgpt-subscription'
             ? Boolean(this.subscriptionFor(c))
-            : Boolean(this.decrypt(this.auth.credentials?.[c.id])),
+            : this.isUsableHere(c) &&
+              Boolean(this.decrypt(this.auth.credentials?.[c.id])),
         status: this.checking.has(c.id)
           ? 'checking'
           : !c.check
@@ -2616,6 +2666,7 @@ export class SettingsStore {
     const credential = this.data.credentials.find(c => c.id === id);
     if (!credential || credential.providerId === BIFROST_PROVIDER_ID)
       return undefined;
+    if (!this.isUsableHere(credential)) return undefined;
     const stored = this.auth.credentials?.[id];
     const subscription =
       credential.authKind === 'claude-subscription' ||
@@ -2668,7 +2719,12 @@ export class SettingsStore {
         ? {subscription}
         : {
             ...(apiKey
-              ? {model: apiKey}
+              ? {
+                  model: apiKey,
+                  ...(credential.authKind === 'claude-code-key'
+                    ? {claudeCode: true}
+                    : {}),
+                }
               : hasAdc
                 ? {project: credential.project, location: credential.location}
                 : isKeylessCustom
@@ -2775,7 +2831,7 @@ export class SettingsStore {
       apiKey: this.decrypt(this.auth.credentials?.[id]),
       ...(headers ? {headers} : {}),
       fingerprint: this.credentialFingerprint(credential),
-      usable: this.isLocalSubscriptionUsable(credential),
+      usable: this.isUsableHere(credential),
     };
   }
 

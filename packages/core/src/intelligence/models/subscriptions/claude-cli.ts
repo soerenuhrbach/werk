@@ -1957,6 +1957,84 @@ function acquireTurn(signal: AbortSignal, limit: number): Promise<() => void> {
   });
 }
 
+/** An Anthropic-compatible endpoint the user entered, with the key it takes. */
+export interface ClaudeCodeEndpoint {
+  baseURL: string;
+  apiKey: string;
+  /** Extra HTTP headers, e.g. a gateway's virtual key. */
+  headers?: Record<string, string>;
+}
+
+/** Why Claude Code can't be pointed at a base URL, or null if it can: keys only travel over HTTPS or to this machine. */
+export function claudeCodeEndpointProblem(baseURL: string): string | null {
+  let url: URL;
+
+  try {
+    url = new URL(baseURL);
+  } catch {
+    return "The base URL isn't a valid URL.";
+  }
+
+  if (url.username || url.password)
+    return 'Put the key in the API key field, not in the URL.';
+  if (url.search || url.hash)
+    return "The base URL can't contain a query or fragment.";
+
+  return isHttpsOrLoopback(url)
+    ? null
+    : 'The base URL must use https:// (plain http:// is only allowed for localhost).';
+}
+
+function isHttpsOrLoopback(url: URL): boolean {
+  return (
+    url.protocol === 'https:' ||
+    (url.protocol === 'http:' &&
+      ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
+  );
+}
+
+/** Whether a header carries a Claude plan's sign-in, which only ever goes to Anthropic. */
+export function isClaudePlanToken(value: string): boolean {
+  return value.includes('sk-ant-oat');
+}
+
+/**
+ * The headers a custom endpoint gets: what Claude Code sent, but authenticated only by what the user entered for that
+ * endpoint. Whatever else the CLI signed in with, such as a Claude plan, is dropped.
+ */
+function endpointHeaders(
+  sent: Record<string, string>,
+  endpoint: ClaudeCodeEndpoint,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    ...sent,
+    'x-api-key': endpoint.apiKey,
+  };
+
+  delete headers.authorization;
+
+  const own = Object.fromEntries(
+    Object.entries(endpoint.headers ?? {}).map(([name, value]) => [
+      name.toLowerCase(),
+      value,
+    ]),
+  );
+
+  const betas = [sent['anthropic-beta'], own['anthropic-beta']]
+    .flatMap(value => value?.split(',') ?? [])
+    .map(token => token.trim())
+    .filter(token => token && !token.startsWith('oauth-'));
+
+  delete headers['anthropic-beta'];
+  Object.assign(headers, own);
+  if (betas.length) headers['anthropic-beta'] = [...new Set(betas)].join(',');
+
+  if (Object.values(headers).some(isClaudePlanToken))
+    throw new Error('A Claude sign-in is never sent to a custom endpoint.');
+
+  return headers;
+}
+
 interface Relay {
   url: string;
   admitted: Promise<Response>;
@@ -1985,6 +2063,8 @@ function startRelay(input: {
   names: Map<string, string>;
   mcpTools?: readonly InertMcpTool[];
   extraBetas?: readonly string[];
+  /** The endpoint `upstream` belongs to, unless it is Anthropic's own. */
+  endpoint?: ClaudeCodeEndpoint;
   signal: AbortSignal;
   onNativeRequest(): void;
   onAuthRetry?(): void;
@@ -2227,7 +2307,9 @@ function startRelay(input: {
       try {
         response = await fetch(`${input.upstream}/v1/messages${query}`, {
           method: 'POST',
-          headers,
+          headers: input.endpoint
+            ? endpointHeaders(headers, input.endpoint)
+            : headers,
           body: payload,
           signal,
           redirect: 'error',
@@ -2427,19 +2509,28 @@ export function createClaudeCodeFetch(
     accountId?: string;
     command?: string;
     upstream?: string;
+    /** Send requests to this endpoint with its own key; no Claude sign-in or Claude Code settings are used. */
+    endpoint?: ClaudeCodeEndpoint;
     concurrency?: number;
     startTimeoutMs?: number;
     onRequest?: () => void;
   } = {},
 ): typeof fetch {
-  const upstream = options.upstream ?? 'https://api.anthropic.com';
-  const parsed = new URL(upstream);
-  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname);
+  const {endpoint} = options;
 
-  if (
-    parsed.protocol !== 'https:' &&
-    !(parsed.protocol === 'http:' && loopback)
-  ) {
+  if (endpoint) {
+    const problem = claudeCodeEndpointProblem(endpoint.baseURL);
+    if (problem) throw new Error(problem);
+    // Checked before anything starts; the relay applies the same to every request it forwards.
+    endpointHeaders({}, endpoint);
+  }
+
+  // Werk's base URLs end in /v1 and Claude Code's don't; the relay adds it, so both work.
+  const upstream = endpoint
+    ? endpoint.baseURL.replace(/\/+$/, '').replace(/\/v1$/, '')
+    : (options.upstream ?? 'https://api.anthropic.com');
+
+  if (!isHttpsOrLoopback(new URL(upstream))) {
     throw new Error(
       'Claude upstream must be HTTPS or a loopback test fixture.',
     );
@@ -2459,12 +2550,14 @@ export function createClaudeCodeFetch(
     await assertMinimumVersion(command, signal);
     if (signal.aborted) throw new Error('Request was aborted');
 
-    await verifyAccountIdentity(
-      command,
-      options.configDir,
-      options.accountId,
-      signal,
-    );
+    if (!endpoint) {
+      await verifyAccountIdentity(
+        command,
+        options.configDir,
+        options.accountId,
+        signal,
+      );
+    }
 
     if (signal.aborted) throw new Error('Request was aborted');
     const release = await acquireTurn(signal, options.concurrency ?? 6);
@@ -2697,6 +2790,7 @@ export function createClaudeCodeFetch(
         names,
         ...(mcpTools.length ? {mcpTools} : {}),
         extraBetas,
+        ...(endpoint ? {endpoint} : {}),
         signal,
         onNativeRequest: () => {
           nativeRequest = true;
@@ -2726,7 +2820,16 @@ export function createClaudeCodeFetch(
         throw new Error('Request was aborted');
       }
 
-      const env = claudeChildEnv(options.configDir);
+      // An empty config folder, so neither the user's Claude Code settings nor their sign-in are read.
+      const env = claudeChildEnv(
+        endpoint ? join(directory, 'config') : options.configDir,
+      );
+
+      if (endpoint) {
+        delete env.ANTHROPIC_CUSTOM_HEADERS;
+        env.ANTHROPIC_API_KEY = endpoint.apiKey;
+      }
+
       env.ANTHROPIC_BASE_URL = relay.url;
 
       if (typeof extra.max_tokens === 'number') {

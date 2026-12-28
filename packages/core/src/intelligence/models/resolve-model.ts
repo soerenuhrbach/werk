@@ -124,6 +124,7 @@ export function resolveModel(
       project: 'project' in found ? found.project : undefined,
       location: 'location' in found ? found.location : undefined,
       subscription,
+      claudeCode: keys.claudeCode,
       baseURL,
       headers,
       extraBody,

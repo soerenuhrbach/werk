@@ -124,6 +124,8 @@ export interface ModelKeys {
   location?: string;
   /** Subscription transport (Claude Code CLI or ChatGPT OAuth). */
   subscription?: ModelSubscription;
+  /** Send requests through the local Claude Code CLI, with this key and endpoint, instead of calling the API directly. */
+  claudeCode?: boolean;
   /** Explicit opt-in for keyless custom OpenAI-compatible endpoints (e.g. local Ollama/LM Studio). */
   keyless?: boolean;
   /** Custom HTTP headers from the model's credential, sent with every request. */

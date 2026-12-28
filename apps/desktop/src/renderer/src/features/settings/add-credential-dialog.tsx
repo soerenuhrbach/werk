@@ -111,7 +111,7 @@ export function AddCredentialDialog({
 
   const [vertexAuth, setVertexAuth] = useState<'adc' | 'api-key'>('adc');
   const [subscriptionAuth, setSubscriptionAuth] = useState<
-    'subscription' | 'api-key'
+    'subscription' | 'api-key' | 'claude-code-key'
   >(initialAuthMode);
 
   const [signingInProvider, setSigningInProvider] =
@@ -165,6 +165,27 @@ export function AddCredentialDialog({
 
   const useSubscription =
     isSubscriptionProvider && subscriptionAuth === 'subscription';
+
+  // Runs the CLI on the host, so it's only offered where the host is the user's own machine.
+  const canUseClaudeCode =
+    providerId === 'anthropic' && subscriptionSignIn(providerId) === 'host';
+
+  const useClaudeCode =
+    canUseClaudeCode && subscriptionAuth === 'claude-code-key';
+
+  const authOptions = [
+    {
+      value: 'subscription',
+      label:
+        providerId === 'anthropic'
+          ? 'Claude subscription (Pro / Max)'
+          : 'ChatGPT subscription (Plus / Pro)',
+    },
+    {value: 'api-key', label: 'API key'},
+    ...(canUseClaudeCode
+      ? [{value: 'claude-code-key', label: 'Claude Code with API key'}]
+      : []),
+  ];
 
   const useManualChatGpt =
     useSubscription && subscriptionSignIn(providerId) === 'callback-url';
@@ -237,6 +258,7 @@ export function AddCredentialDialog({
     setProviderId(id);
     setBaseURL('');
     setHeaderRows([emptyHeaderRow()]);
+    if (subscriptionAuth === 'claude-code-key') setSubscriptionAuth('api-key');
     setError(null);
   };
 
@@ -255,6 +277,7 @@ export function AddCredentialDialog({
         ((!custom && !isBifrost && !isLocal) ||
           (!needsURL && !isBifrost) ||
           Boolean(effectiveBaseURL)) &&
+        (!useClaudeCode || Boolean(effectiveBaseURL)) &&
         Boolean(custom || provider);
 
   const closedRef = useRef(false);
@@ -357,6 +380,7 @@ export function AddCredentialDialog({
         name,
         providerId,
         adapter: custom ? adapter : undefined,
+        ...(useClaudeCode ? {authKind: 'claude-code-key' as const} : {}),
         baseURL: effectiveBaseURL || undefined,
         ...(customHeaders ? {headers: customHeaders} : {}),
         ...(useAdc
@@ -571,19 +595,10 @@ export function AddCredentialDialog({
                   disabled={signingIn}
                   onValueChange={value => {
                     if (!value || signingIn) return;
-                    setSubscriptionAuth(value as 'subscription' | 'api-key');
+                    setSubscriptionAuth(value as typeof subscriptionAuth);
                     setError(null);
                   }}
-                  items={[
-                    {
-                      value: 'subscription',
-                      label:
-                        providerId === 'anthropic'
-                          ? 'Claude subscription (Pro / Max)'
-                          : 'ChatGPT subscription (Plus / Pro)',
-                    },
-                    {value: 'api-key', label: 'API key'},
-                  ]}
+                  items={authOptions}
                 >
                   <SelectTrigger
                     id="credential-subscription-auth"
@@ -592,12 +607,11 @@ export function AddCredentialDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="subscription">
-                      {providerId === 'anthropic'
-                        ? 'Claude subscription (Pro / Max)'
-                        : 'ChatGPT subscription (Plus / Pro)'}
-                    </SelectItem>
-                    <SelectItem value="api-key">API key</SelectItem>
+                    {authOptions.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </Field>
@@ -742,13 +756,24 @@ export function AddCredentialDialog({
               </>
             ) : (
               <>
-                {(isBifrost || isLocal) && (
+                {useClaudeCode && (
+                  <p className="type-small leading-relaxed text-muted-ink">
+                    Runs your local Claude Code CLI with this endpoint and key.
+                    No Claude account is needed, and your Claude Code settings
+                    are not read.
+                  </p>
+                )}
+                {(isBifrost || isLocal || useClaudeCode) && (
                   <Field>
                     <FieldLabel
                       htmlFor="credential-url"
                       className="type-small font-medium text-ink"
                     >
-                      {isBifrost ? 'Gateway URL' : 'Server URL'}
+                      {isBifrost
+                        ? 'Gateway URL'
+                        : useClaudeCode
+                          ? 'Base URL'
+                          : 'Server URL'}
                     </FieldLabel>
                     <Input
                       id="credential-url"
@@ -757,7 +782,9 @@ export function AddCredentialDialog({
                       placeholder={
                         isBifrost
                           ? 'https://bifrost.example.com'
-                          : (provider?.baseURL ?? 'http://localhost:11434/v1')
+                          : useClaudeCode
+                            ? 'https://gateway.example.com'
+                            : (provider?.baseURL ?? 'http://localhost:11434/v1')
                       }
                       className="h-8 font-mono type-small"
                       autoComplete="off"
@@ -836,7 +863,7 @@ export function AddCredentialDialog({
                       onChange={e => setApiKey(e.target.value)}
                       autoComplete="off"
                       spellCheck={false}
-                      autoFocus={!isBifrost && !isLocal}
+                      autoFocus={!isBifrost && !isLocal && !useClaudeCode}
                     />
                   </Field>
                 )}
@@ -857,9 +884,11 @@ export function AddCredentialDialog({
                 />
                 {isBifrost
                   ? 'Custom name and headers'
-                  : isLocal
-                    ? 'Custom name, API key, and headers'
-                    : 'Name, endpoint, and headers'}
+                  : useClaudeCode
+                    ? 'Name and headers'
+                    : isLocal
+                      ? 'Custom name, API key, and headers'
+                      : 'Name, endpoint, and headers'}
               </button>
             )}
             {showMore && (
@@ -882,6 +911,7 @@ export function AddCredentialDialog({
             {showMore &&
               !isBifrost &&
               !isLocal &&
+              !useClaudeCode &&
               (custom || needsURL || provider?.baseURL) && (
                 <Field>
                   <FieldLabel
