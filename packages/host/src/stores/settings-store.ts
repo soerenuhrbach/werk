@@ -137,6 +137,9 @@ export function chatgptSubscriptionProbeModels(catalog: Catalog): string[] {
   return pool.slice(0, 4);
 }
 
+const CLAUDE_CODE_CONFIGURED =
+  'This connection uses the endpoint and key from your Claude Code settings. Change them there.';
+
 /** A saved endpoint. Its key is in `auth.json`, under the credential's id. */
 interface StoredCredential {
   id: string;
@@ -1172,6 +1175,16 @@ export class SettingsStore {
       };
     }
 
+    if (credential.authKind === 'claude-code') {
+      if (!this.isUsableHere(credential)) return undefined;
+
+      return {
+        config: {...model, baseURL: undefined},
+        keys: {claudeCode: true},
+        env: {},
+      };
+    }
+
     const apiKey = this.decrypt(this.auth.credentials?.[credential.id]);
     const headers = this.credentialHeaders(credential.id);
     const isBifrost = credential.providerId === BIFROST_PROVIDER_ID;
@@ -1376,6 +1389,15 @@ export class SettingsStore {
           'Enter an Express Mode API key, or both a Google Cloud project and location for ADC.',
         );
       }
+    } else if (input.authKind === 'claude-code') {
+      if (input.providerId !== 'anthropic')
+        throw new Error('Claude Code only connects to Anthropic models.');
+      if (!this.ownMachine)
+        throw new Error(
+          'Claude Code connections are only available on your own computer.',
+        );
+      if (apiKey || input.baseURL?.trim() || input.headers)
+        throw new Error(CLAUDE_CODE_CONFIGURED);
     } else if (
       !apiKey &&
       !isKeylessOpenAICompatible(input.providerId, adapter)
@@ -1389,7 +1411,10 @@ export class SettingsStore {
       );
     }
 
-    const rawBaseURL = input.baseURL?.trim() || provider?.baseURL;
+    const rawBaseURL =
+      input.authKind === 'claude-code'
+        ? undefined
+        : input.baseURL?.trim() || provider?.baseURL;
     const baseURL =
       rawBaseURL && input.providerId === BIFROST_PROVIDER_ID
         ? normalizeBifrostGatewayURL(rawBaseURL)
@@ -1416,6 +1441,9 @@ export class SettingsStore {
       providerId: input.providerId,
       adapter,
       baseURL,
+      ...(input.authKind
+        ? {authKind: input.authKind, hostId: this.installHostId}
+        : {}),
       ...(project ? {project} : {}),
       ...(location ? {location} : {}),
     };
@@ -1682,8 +1710,15 @@ export class SettingsStore {
     this.save();
   }
 
-  private isLocalSubscriptionUsable(credential: StoredCredential): boolean {
-    if (credential.authKind !== 'claude-subscription') return true;
+  /** Whether this host can use a credential: ones that go through the Claude Code CLI only work where they were added. */
+  private isUsableHere(credential: StoredCredential): boolean {
+    if (
+      credential.authKind !== 'claude-subscription' &&
+      credential.authKind !== 'claude-code'
+    ) {
+      return true;
+    }
+
     if (!this.ownMachine) return false;
 
     if (credential.hostId && credential.hostId !== this.installHostId) {
@@ -1697,7 +1732,7 @@ export class SettingsStore {
     credential: StoredCredential,
   ): ModelSubscription | undefined {
     if (credential.authKind === 'claude-subscription') {
-      if (!this.isLocalSubscriptionUsable(credential)) return undefined;
+      if (!this.isUsableHere(credential)) return undefined;
 
       const parsed = claudeCliAuthSchema.safeParse(
         this.subscriptionSecret(credential.id),
@@ -1796,6 +1831,7 @@ export class SettingsStore {
       return Boolean(this.subscriptionFor(c));
     }
 
+    if (c?.authKind === 'claude-code') return this.isUsableHere(c);
     if (this.decrypt(this.auth.credentials?.[id])) return true;
 
     return Boolean(
@@ -1832,6 +1868,15 @@ export class SettingsStore {
       throw new Error(
         'Subscription credentials cannot be edited with an API key, custom endpoint, or custom headers. Reconnect your subscription in Settings → Models.',
       );
+    }
+
+    if (
+      credential.authKind === 'claude-code' &&
+      (u.apiKey !== undefined ||
+        u.baseURL !== undefined ||
+        u.headers !== undefined)
+    ) {
+      throw new Error(CLAUDE_CODE_CONFIGURED);
     }
 
     const nextHeaders =
@@ -2463,7 +2508,9 @@ export class SettingsStore {
           c.authKind === 'claude-subscription' ||
           c.authKind === 'chatgpt-subscription'
             ? Boolean(this.subscriptionFor(c))
-            : Boolean(this.decrypt(this.auth.credentials?.[c.id])),
+            : c.authKind === 'claude-code'
+              ? this.isUsableHere(c)
+              : Boolean(this.decrypt(this.auth.credentials?.[c.id])),
         status: this.checking.has(c.id)
           ? 'checking'
           : !c.check
@@ -2631,6 +2678,8 @@ export class SettingsStore {
       return undefined;
     }
 
+    const claudeCode = credential.authKind === 'claude-code';
+    if (claudeCode && !this.isUsableHere(credential)) return undefined;
     const apiKey = subscription ? undefined : this.decrypt(stored);
     const hasAdc =
       credential.adapter === 'google-vertex' &&
@@ -2640,7 +2689,7 @@ export class SettingsStore {
       isKeylessOpenAICompatible(credential.providerId, credential.adapter) &&
       Boolean(credential.baseURL);
 
-    if (!subscription && !apiKey && !hasAdc && !isKeylessCustom)
+    if (!subscription && !claudeCode && !apiKey && !hasAdc && !isKeylessCustom)
       return undefined;
     const provider = catalog[credential.providerId];
 
@@ -2666,16 +2715,18 @@ export class SettingsStore {
       config: {...model, baseURL: credential.baseURL},
       keys: subscription
         ? {subscription}
-        : {
-            ...(apiKey
-              ? {model: apiKey}
-              : hasAdc
-                ? {project: credential.project, location: credential.location}
-                : isKeylessCustom
-                  ? {keyless: true}
-                  : {}),
-            ...(headers ? {headers} : {}),
-          },
+        : claudeCode
+          ? {claudeCode}
+          : {
+              ...(apiKey
+                ? {model: apiKey}
+                : hasAdc
+                  ? {project: credential.project, location: credential.location}
+                  : isKeylessCustom
+                    ? {keyless: true}
+                    : {}),
+              ...(headers ? {headers} : {}),
+            },
       fingerprint: this.credentialFingerprint(credential),
     };
   }
@@ -2775,7 +2826,7 @@ export class SettingsStore {
       apiKey: this.decrypt(this.auth.credentials?.[id]),
       ...(headers ? {headers} : {}),
       fingerprint: this.credentialFingerprint(credential),
-      usable: this.isLocalSubscriptionUsable(credential),
+      usable: this.isUsableHere(credential),
     };
   }
 

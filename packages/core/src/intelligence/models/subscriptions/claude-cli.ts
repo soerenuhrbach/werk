@@ -25,7 +25,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import type {AddressInfo} from 'node:net';
-import {tmpdir, userInfo} from 'node:os';
+import {homedir, tmpdir, userInfo} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {PassThrough, Readable} from 'node:stream';
@@ -548,6 +548,27 @@ const CLAUDE_ENV_DENYLIST = new Set([
   'CLAUDE_CONFIG_DIR',
 ]);
 
+/** How n8n Werk runs the CLI: as a plain model client, without its own memory, compaction, updates or telemetry. */
+const CLAUDE_RUN_ENV = {
+  CLAUDE_CODE_ENTRYPOINT: 'n8n-werk',
+  CLAUDE_CODE_DISABLE_ARTIFACT: '1',
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+  CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1',
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1',
+  CLAUDE_CODE_TOTAL_TOKENS_REMINDER: 'off',
+  CLAUDE_CODE_POLISHED_DEWDROP: 'drop',
+  CLAUDE_CODE_MAX_RETRIES: '0',
+  DISABLE_AUTOUPDATER: '1',
+  DISABLE_TELEMETRY: '1',
+  DISABLE_ERROR_REPORTING: '1',
+  DISABLE_FEEDBACK_COMMAND: '1',
+  DISABLE_AUTO_COMPACT: '1',
+  DISABLE_COMPACT: '1',
+  ENABLE_TOOL_SEARCH: 'false',
+};
+
 export function claudeChildEnv(configDir?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {...process.env};
 
@@ -581,28 +602,127 @@ export function claudeChildEnv(configDir?: string): NodeJS.ProcessEnv {
     env.CLAUDE_CONFIG_DIR = selected;
   }
 
-  Object.assign(env, {
-    CLAUDE_CODE_ENTRYPOINT: 'n8n-werk',
-    CLAUDE_CODE_DISABLE_ARTIFACT: '1',
-    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
-    CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
-    CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1',
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-    CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1',
-    CLAUDE_CODE_TOTAL_TOKENS_REMINDER: 'off',
-    CLAUDE_CODE_POLISHED_DEWDROP: 'drop',
-    CLAUDE_CODE_MAX_RETRIES: '0',
-    DISABLE_AUTOUPDATER: '1',
-    DISABLE_TELEMETRY: '1',
-    DISABLE_ERROR_REPORTING: '1',
-    DISABLE_FEEDBACK_COMMAND: '1',
-    DISABLE_AUTO_COMPACT: '1',
-    DISABLE_COMPACT: '1',
-    ENABLE_TOOL_SEARCH: 'false',
-  });
+  Object.assign(env, CLAUDE_RUN_ENV);
 
   return env;
 }
+
+/** Variables of n8n Werk's own process that the user's Claude Code has no business with. */
+const WERK_ENV = /^(?:LOOP|ROKURA|WERK|N8N_LOOP|N8N_WERK)_|^DATABASE_URL$/i;
+
+/** Settings that point Claude Code at a cloud provider's own API, which the relay can't pass on. */
+const CLOUD_PROVIDERS: Record<string, string> = {
+  CLAUDE_CODE_USE_BEDROCK: 'Amazon Bedrock',
+  CLAUDE_CODE_USE_MANTLE: 'Amazon Bedrock',
+  CLAUDE_CODE_USE_ANTHROPIC_AWS: 'Claude on AWS',
+  CLAUDE_CODE_USE_VERTEX: 'Google Vertex AI',
+  CLAUDE_CODE_USE_FOUNDRY: 'Microsoft Foundry',
+};
+
+/** The `env` block of a Claude Code config file; none when there is no such file. */
+function configuredEnv(path: string): Record<string, string> {
+  let raw: string;
+
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw new Error(`Claude Code's settings in ${path} can't be read.`);
+  }
+
+  const parsed = z
+    .object({env: z.record(z.string(), z.coerce.string()).optional()})
+    .safeParse(parseJson(raw));
+
+  if (!parsed.success)
+    throw new Error(`Claude Code's settings in ${path} aren't valid.`);
+
+  return parsed.data.env ?? {};
+}
+
+function parseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw.replace(/^\uFEFF/, ''));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What the user's own Claude Code setup amounts to for one call: the environment to start the CLI with, and the
+ * endpoint it's set to, which the relay forwards to. The key is left to the CLI, so every way it knows of works.
+ * Project settings don't count: a folder someone opens must not decide where their key goes.
+ */
+function claudeUserConfig(): {env: NodeJS.ProcessEnv; upstream: string} {
+  const own = process.env.CLAUDE_CONFIG_DIR?.trim();
+
+  // The order Claude Code applies them in, last one wins.
+  const configured: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...configuredEnv(join(own || homedir(), '.claude.json')),
+    ...configuredEnv(join(own || join(homedir(), '.claude'), 'settings.json')),
+  };
+
+  for (const [name, provider] of Object.entries(CLOUD_PROVIDERS))
+    if (/^(?:1|true|yes|on)$/i.test(configured[name]?.trim() ?? ''))
+      throw new Error(
+        `Claude Code is set up for ${provider}, which n8n Werk can't use through Claude Code. Connect that provider directly instead.`,
+      );
+
+  const upstream = (
+    configured.ANTHROPIC_BASE_URL?.trim() || 'https://api.anthropic.com'
+  ).replace(/\/+$/, '');
+
+  if (!URL.canParse(upstream) || !isHttpsOrLoopback(new URL(upstream)))
+    throw new Error(
+      'The ANTHROPIC_BASE_URL in your Claude Code settings must use https:// (plain http:// is only allowed for localhost).',
+    );
+
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !WERK_ENV.test(name)),
+  );
+
+  // Otherwise a proxy set for Claude Code would also be asked for the relay on this machine.
+  const noProxy = [configured.NO_PROXY ?? configured.no_proxy, '127.0.0.1']
+    .filter(Boolean)
+    .join(',');
+
+  Object.assign(env, CLAUDE_RUN_ENV, {NO_PROXY: noProxy, no_proxy: noProxy});
+
+  return {env, upstream};
+}
+
+function isHttpsOrLoopback(url: URL): boolean {
+  return (
+    url.protocol === 'https:' ||
+    (url.protocol === 'http:' &&
+      ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
+  );
+}
+
+/** Whether a request is signed in with a Claude plan rather than a key or gateway token. */
+function usesClaudePlan(headers: Record<string, string>): boolean {
+  return (
+    Object.values(headers).some(value => value.includes('sk-ant-oat')) ||
+    (headers['anthropic-beta'] ?? '')
+      .split(',')
+      .some(token => token.trim().startsWith('oauth-'))
+  );
+}
+
+function errorBody(type: string, message: string): string {
+  return JSON.stringify({type: 'error', error: {type, message}});
+}
+
+function errorResponse(status: number, body: string): Response {
+  return new Response(body, {
+    status,
+    headers: {'content-type': 'application/json'},
+  });
+}
+
+const PLAN_REFUSED =
+  "Claude Code is signed in with a Claude plan, which isn't used here. Set an API key, auth token or apiKeyHelper in your Claude Code settings, or connect a Claude subscription.";
 
 function runClaude(
   command: string,
@@ -1985,6 +2105,8 @@ function startRelay(input: {
   names: Map<string, string>;
   mcpTools?: readonly InertMcpTool[];
   extraBetas?: readonly string[];
+  /** Turn away requests signed in with a Claude plan instead of forwarding them. */
+  refusePlan?: boolean;
   signal: AbortSignal;
   onNativeRequest(): void;
   onAuthRetry?(): void;
@@ -2218,6 +2340,15 @@ function startRelay(input: {
         headers['anthropic-beta'] = merged.join(',');
       }
 
+      if (input.refusePlan && usesClaudePlan(headers)) {
+        const refused = errorBody('invalid_request_error', PLAN_REFUSED);
+        respondNative(res, 400, {'content-type': 'application/json'}, refused);
+
+        settle(errorResponse(400, refused));
+
+        return;
+      }
+
       const query = (req.url ?? '').includes('?')
         ? `?${(req.url ?? '').split('?')[1]}`
         : '';
@@ -2427,19 +2558,16 @@ export function createClaudeCodeFetch(
     accountId?: string;
     command?: string;
     upstream?: string;
+    /** Run the CLI as the user set it up, with the endpoint and key from their own settings, but never their Claude plan. */
+    userConfig?: boolean;
     concurrency?: number;
     startTimeoutMs?: number;
     onRequest?: () => void;
   } = {},
 ): typeof fetch {
   const upstream = options.upstream ?? 'https://api.anthropic.com';
-  const parsed = new URL(upstream);
-  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname);
 
-  if (
-    parsed.protocol !== 'https:' &&
-    !(parsed.protocol === 'http:' && loopback)
-  ) {
+  if (!isHttpsOrLoopback(new URL(upstream))) {
     throw new Error(
       'Claude upstream must be HTTPS or a loopback test fixture.',
     );
@@ -2459,12 +2587,27 @@ export function createClaudeCodeFetch(
     await assertMinimumVersion(command, signal);
     if (signal.aborted) throw new Error('Request was aborted');
 
-    await verifyAccountIdentity(
-      command,
-      options.configDir,
-      options.accountId,
-      signal,
-    );
+    // Read for every call, so a change to the settings applies to the next one.
+    let userConfig: ReturnType<typeof claudeUserConfig> | undefined;
+
+    try {
+      if (options.userConfig) userConfig = claudeUserConfig();
+    } catch (error) {
+      // Trying again won't help until the user changes their settings.
+      return errorResponse(
+        400,
+        errorBody('invalid_request_error', (error as Error).message),
+      );
+    }
+
+    if (!userConfig) {
+      await verifyAccountIdentity(
+        command,
+        options.configDir,
+        options.accountId,
+        signal,
+      );
+    }
 
     if (signal.aborted) throw new Error('Request was aborted');
     const release = await acquireTurn(signal, options.concurrency ?? 6);
@@ -2660,12 +2803,6 @@ export function createClaudeCodeFetch(
         ?.effort;
 
       writeFileSync(join(directory, 'system.md'), system);
-      writeFileSync(
-        join(directory, 'settings.json'),
-        JSON.stringify({
-          env: {CLAUDE_CODE_EXTRA_BODY: JSON.stringify(extra)},
-        }),
-      );
 
       const mcpTools: InertMcpTool[] = customTools.map(tool => ({
         name: (wire.get(tool.name) ?? tool.name).slice(TOOL_PREFIX.length),
@@ -2690,7 +2827,8 @@ export function createClaudeCodeFetch(
       const extraBetas = extractAllowedAnthropicBetas(init?.headers);
 
       relay = await startRelay({
-        upstream,
+        upstream: userConfig?.upstream ?? upstream,
+        refusePlan: Boolean(userConfig),
         host: frames
           .filter(frame => frame.type === 'user')
           .map(frame => frame.message.content),
@@ -2726,12 +2864,39 @@ export function createClaudeCodeFetch(
         throw new Error('Request was aborted');
       }
 
-      const env = claudeChildEnv(options.configDir);
+      const env = userConfig?.env ?? claudeChildEnv(options.configDir);
       env.ANTHROPIC_BASE_URL = relay.url;
 
       if (typeof extra.max_tokens === 'number') {
         env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(extra.max_tokens);
       }
+
+      const settings: Record<string, unknown> = {
+        env: {CLAUDE_CODE_EXTRA_BODY: JSON.stringify(extra)},
+      };
+
+      // The user's settings win over the environment, and these over the user's: without them the CLI would go around the
+      // relay. Their hooks are for their own sessions.
+      if (userConfig) {
+        const {
+          ANTHROPIC_BASE_URL,
+          CLAUDE_CODE_MAX_OUTPUT_TOKENS,
+          NO_PROXY,
+          no_proxy,
+        } = env;
+
+        settings.disableAllHooks = true;
+        settings.env = {
+          ...CLAUDE_RUN_ENV,
+          ANTHROPIC_BASE_URL,
+          CLAUDE_CODE_MAX_OUTPUT_TOKENS,
+          NO_PROXY,
+          no_proxy,
+          CLAUDE_CODE_EXTRA_BODY: JSON.stringify(extra),
+        };
+      }
+
+      writeFileSync(join(directory, 'settings.json'), JSON.stringify(settings));
 
       const args = [
         '-p',
@@ -2750,7 +2915,7 @@ export function createClaudeCodeFetch(
         '--settings',
         join(directory, 'settings.json'),
         '--setting-sources',
-        '',
+        userConfig ? 'user' : '',
         '--strict-mcp-config',
         '--mcp-config',
         JSON.stringify(mcpConfig),
@@ -2791,6 +2956,7 @@ export function createClaudeCodeFetch(
       const events: Array<Record<string, unknown>> = [];
       let notify: (() => void) | undefined;
       let closed = false;
+      let exitCode: number | null = null;
       let nativeError: {code?: string; text: string} | undefined;
       const lines = createInterface({input: active.stdout!});
       lines.on('line', line => {
@@ -2821,8 +2987,9 @@ export function createClaudeCodeFetch(
         } catch {}
       });
 
-      active.on('close', () => {
+      active.on('close', code => {
         closed = true;
+        exitCode = code;
         notify?.();
       });
 
@@ -2961,11 +3128,21 @@ export function createClaudeCodeFetch(
           );
         }
 
-        const status = nativeError?.code
-          ? NATIVE_ERROR_STATUS[nativeError.code]
-          : undefined;
+        // It got an answer, but not through the relay.
+        const bypassed = userConfig && !nativeError && exitCode === 0;
+
+        const status = bypassed
+          ? 400
+          : nativeError?.code
+            ? NATIVE_ERROR_STATUS[nativeError.code]
+            : undefined;
 
         const detail =
+          (bypassed &&
+            "Claude Code didn't go through n8n Werk. Settings managed by your organization may fix its endpoint.") ||
+          (userConfig &&
+            status === 401 &&
+            'Claude Code has no key to use. Set an API key, auth token or apiKeyHelper in your Claude Code settings.') ||
           nativeError?.text ||
           stderr.join('').trim().slice(-400) ||
           'Claude Code exited before sending the request.';

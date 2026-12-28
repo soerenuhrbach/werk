@@ -408,6 +408,11 @@ export function ProviderPage({
                 />
               )}
             </>
+          ) : c.authKind === 'claude-code' ? (
+            <SettingsRow
+              title="Configuration"
+              description="Uses the endpoint and key from your Claude Code user settings on this computer. Change them there."
+            />
           ) : c.adapter === 'google-vertex' && !c.hasKey ? (
             <>
               <EditableRow
@@ -537,7 +542,7 @@ export function ProviderPage({
               }
             />
           )}
-          {!isSubscriptionCredential(c) && (
+          {!isSubscriptionCredential(c) && c.authKind !== 'claude-code' && (
             <CustomHeadersRow
               headers={c.headers}
               onSave={headers => onCredentials.update(c.id, {headers})}
@@ -558,7 +563,9 @@ export function ProviderPage({
             description={
               isSubscriptionCredential(c)
                 ? 'Remove this subscription connection and its saved model settings.'
-                : 'Remove the key and its saved model settings.'
+                : c.authKind === 'claude-code'
+                  ? 'Remove this connection and its saved model settings. Your Claude Code settings stay as they are.'
+                  : 'Remove the key and its saved model settings.'
             }
           >
             <Button

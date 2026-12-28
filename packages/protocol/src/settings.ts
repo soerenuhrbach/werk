@@ -163,6 +163,8 @@ export const CredentialAuthKind = z.enum([
   'vertex-adc',
   'claude-subscription',
   'chatgpt-subscription',
+  /** The local Claude Code CLI, with the endpoint and key from the user's own Claude Code settings. */
+  'claude-code',
 ]);
 export type CredentialAuthKind = z.infer<typeof CredentialAuthKind>;
 
@@ -411,11 +413,13 @@ export const CredentialInput = z.strictObject({
   providerId: Id,
   /** Only used when `providerId` is "custom". */
   adapter: AdapterId.optional(),
+  /** Anthropic only: send requests through the local Claude Code CLI as the user configured it, with no key or endpoint. */
+  authKind: z.literal('claude-code').optional(),
   baseURL: url.optional(),
   /** Vertex AI with Application Default Credentials: the GCP project and location (e.g. `global`, `us-central1`). */
   project: text(200).optional(),
   location: text(100).optional(),
-  /** Required to save (except Vertex AI with ADC); absent in a proposal whose client asks the user for it. */
+  /** Required to save (except Vertex AI with ADC and Claude Code); absent in a proposal whose client asks the user for it. */
   apiKey: apiKey.optional(),
   /** Custom HTTP headers sent with every request for this credential. */
   headers: CustomHeaders.optional(),

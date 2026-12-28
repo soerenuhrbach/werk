@@ -853,6 +853,12 @@ export function settingsHandlers(
         );
       }
 
+      if (connection.keys.claudeCode) {
+        throw new Error(
+          'This connection uses the key from your Claude Code settings. Change it there.',
+        );
+      }
+
       await testModelConnection(
         resolveModel(
           minimalReasoning(config),

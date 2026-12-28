@@ -54,6 +54,7 @@ export function modelAuthBadge(
   if (!cred) return null;
 
   if (cred.isLocal) return 'Local';
+  if (cred.authKind === 'claude-code') return 'Claude Code';
   if (cred.authKind === 'claude-subscription') return 'Claude plan';
   if (cred.authKind === 'chatgpt-subscription') return 'ChatGPT plan';
 
@@ -78,6 +79,7 @@ export function modelGroupLabel(
   const cred = credentials.find(c => c.id === model.credentialId);
   if (!cred) return model.providerName;
 
+  if (cred.authKind === 'claude-code') return 'Claude Code';
   if (cred.authKind === 'claude-subscription') return 'Claude plan';
   if (cred.authKind === 'chatgpt-subscription') return 'ChatGPT plan';
 
@@ -99,6 +101,7 @@ export function credentialAuthBadge(
   credentials: readonly CredentialSummary[],
 ): string | null {
   if (cred.isLocal) return 'Local';
+  if (cred.authKind === 'claude-code') return 'Claude Code';
   if (cred.authKind === 'claude-subscription') return 'Claude plan';
   if (cred.authKind === 'chatgpt-subscription') return 'ChatGPT plan';
 
@@ -128,9 +131,11 @@ export function credentialStatus(c: CredentialSummary): {
       tone: 'warn',
       label: isSubscriptionCredential(c)
         ? 'Reconnect required'
-        : c.adapter === 'google-vertex'
-          ? 'Not configured'
-          : 'No key',
+        : c.authKind === 'claude-code'
+          ? 'Not available on this device'
+          : c.adapter === 'google-vertex'
+            ? 'Not configured'
+            : 'No key',
     };
   }
 

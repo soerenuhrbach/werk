@@ -111,7 +111,7 @@ export function AddCredentialDialog({
 
   const [vertexAuth, setVertexAuth] = useState<'adc' | 'api-key'>('adc');
   const [subscriptionAuth, setSubscriptionAuth] = useState<
-    'subscription' | 'api-key'
+    'subscription' | 'api-key' | 'claude-code'
   >(initialAuthMode);
 
   const [signingInProvider, setSigningInProvider] =
@@ -166,6 +166,25 @@ export function AddCredentialDialog({
   const useSubscription =
     isSubscriptionProvider && subscriptionAuth === 'subscription';
 
+  // Runs the CLI on the host, so it's only offered where the host is the user's own machine.
+  const canUseClaudeCode =
+    providerId === 'anthropic' && subscriptionSignIn(providerId) === 'host';
+
+  const useClaudeCode = canUseClaudeCode && subscriptionAuth === 'claude-code';
+  const authOptions = [
+    {
+      value: 'subscription',
+      label:
+        providerId === 'anthropic'
+          ? 'Claude subscription (Pro / Max)'
+          : 'ChatGPT subscription (Plus / Pro)',
+    },
+    {value: 'api-key', label: 'API key'},
+    ...(canUseClaudeCode
+      ? [{value: 'claude-code', label: 'Claude Code (use my configuration)'}]
+      : []),
+  ];
+
   const useManualChatGpt =
     useSubscription && subscriptionSignIn(providerId) === 'callback-url';
 
@@ -210,7 +229,7 @@ export function AddCredentialDialog({
 
   // A known provider only needs its key; name and endpoint are tucked away.
   // Local providers (Ollama / LM Studio) show their endpoint URL up front and tuck name + optional key away.
-  const showMore = !useSubscription && (custom || more);
+  const showMore = !useSubscription && !useClaudeCode && (custom || more);
 
   // Presets first, then a generic endpoint, then everything else alphabetically.
   const groups = useMemo<SearchSelectGroup[]>(() => {
@@ -237,6 +256,7 @@ export function AddCredentialDialog({
     setProviderId(id);
     setBaseURL('');
     setHeaderRows([emptyHeaderRow()]);
+    if (subscriptionAuth === 'claude-code') setSubscriptionAuth('api-key');
     setError(null);
   };
 
@@ -249,13 +269,14 @@ export function AddCredentialDialog({
       : !manual.busy
     : useSubscription
       ? !signingIn
-      : (useAdc
+      : useClaudeCode ||
+        ((useAdc
           ? Boolean(project.trim() && location.trim())
           : optionalKey || Boolean(apiKey.trim())) &&
-        ((!custom && !isBifrost && !isLocal) ||
-          (!needsURL && !isBifrost) ||
-          Boolean(effectiveBaseURL)) &&
-        Boolean(custom || provider);
+          ((!custom && !isBifrost && !isLocal) ||
+            (!needsURL && !isBifrost) ||
+            Boolean(effectiveBaseURL)) &&
+          Boolean(custom || provider));
 
   const closedRef = useRef(false);
   const signingInProviderRef = useRef<SubscriptionProvider | null>(null);
@@ -334,6 +355,22 @@ export function AddCredentialDialog({
         }
 
         if (!closedRef.current) setSigningInProvider(null);
+      }
+
+      return;
+    }
+
+    if (useClaudeCode) {
+      try {
+        await onAdd({
+          name: 'Claude Code',
+          providerId,
+          authKind: 'claude-code',
+        });
+
+        onClose();
+      } catch (err) {
+        setError(ipcErrorMessage(err));
       }
 
       return;
@@ -571,19 +608,10 @@ export function AddCredentialDialog({
                   disabled={signingIn}
                   onValueChange={value => {
                     if (!value || signingIn) return;
-                    setSubscriptionAuth(value as 'subscription' | 'api-key');
+                    setSubscriptionAuth(value as typeof subscriptionAuth);
                     setError(null);
                   }}
-                  items={[
-                    {
-                      value: 'subscription',
-                      label:
-                        providerId === 'anthropic'
-                          ? 'Claude subscription (Pro / Max)'
-                          : 'ChatGPT subscription (Plus / Pro)',
-                    },
-                    {value: 'api-key', label: 'API key'},
-                  ]}
+                  items={authOptions}
                 >
                   <SelectTrigger
                     id="credential-subscription-auth"
@@ -592,12 +620,11 @@ export function AddCredentialDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="subscription">
-                      {providerId === 'anthropic'
-                        ? 'Claude subscription (Pro / Max)'
-                        : 'ChatGPT subscription (Plus / Pro)'}
-                    </SelectItem>
-                    <SelectItem value="api-key">API key</SelectItem>
+                    {authOptions.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </Field>
@@ -697,6 +724,12 @@ export function AddCredentialDialog({
                   />
                 )}
               </div>
+            ) : useClaudeCode ? (
+              <p className="type-small leading-relaxed text-muted-ink">
+                Runs your local Claude Code CLI with the endpoint and API key,
+                auth token or key helper from your own Claude Code settings. No
+                Claude account is needed, and a Claude plan is never used.
+              </p>
             ) : useAdc ? (
               <>
                 <Field>
@@ -842,7 +875,7 @@ export function AddCredentialDialog({
                 )}
               </>
             )}
-            {!custom && !useSubscription && (
+            {!custom && !useSubscription && !useClaudeCode && (
               <button
                 type="button"
                 className="-mt-1 flex items-center gap-1 self-start type-caption text-muted-ink transition-colors hover:text-ink"

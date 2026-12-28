@@ -115,6 +115,7 @@ export function resolveModel(
       : undefined;
 
   const subscription = 'subscription' in found ? found.subscription : undefined;
+  const claudeCode = 'claudeCode' in found;
 
   const tempCacheKey = `${effectiveConfig.providerId}\0${baseURL ?? ''}\0${adapterModelId}`;
 
@@ -124,6 +125,7 @@ export function resolveModel(
       project: 'project' in found ? found.project : undefined,
       location: 'location' in found ? found.location : undefined,
       subscription,
+      claudeCode,
       baseURL,
       headers,
       extraBody,
@@ -156,7 +158,7 @@ export function resolveModel(
       effort,
       ...(!fastAllowed && effectiveConfig.fast ? {fast: false} : {}),
     },
-    {...use, direct: !baseURL && !subscription},
+    {...use, direct: !baseURL && !subscription && !claudeCode},
   );
 
   return {
