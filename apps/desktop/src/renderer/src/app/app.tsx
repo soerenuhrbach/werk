@@ -3655,6 +3655,7 @@ export function App() {
     ? {
         provider: threadModel.providerName,
         subscriptionLabel: threadSubLabel,
+        usesClaudeCodeConfig: threadCredential?.authKind === 'claude-code',
         reconnectSubscription:
           threadSubProvider && threadCredential && canReconnect
             ? async () => {

@@ -36,6 +36,7 @@ export function KeyErrorCard({
   const provider = fix?.provider ?? 'The provider';
   const subLabel = fix?.subscriptionLabel;
   const isSubscription = Boolean(subLabel);
+  const ownConfig = Boolean(fix?.usesClaudeCodeConfig);
   // No key at all reads differently from one the provider turned down.
   const missing = /no api key/i.test(text);
 
@@ -105,11 +106,13 @@ export function KeyErrorCard({
           ? verified
             ? 'Subscription reconnected'
             : 'Subscription session expired'
-          : verified
-            ? 'API key verified'
-            : missing
-              ? 'API key missing'
-              : 'API key rejected'
+          : ownConfig
+            ? 'Claude Code setup needs a change'
+            : verified
+              ? 'API key verified'
+              : missing
+                ? 'API key missing'
+                : 'API key rejected'
       }
       pill={verified ? 'Connected' : undefined}
     >
@@ -120,7 +123,11 @@ export function KeyErrorCard({
           className={cn(
             'type-small text-pretty',
             // Room for a two-line failure reason, so it doesn't push the field down when it appears.
-            canFix && !verified && !isSubscription && 'min-h-[2lh]',
+            canFix &&
+              !verified &&
+              !isSubscription &&
+              !ownConfig &&
+              'min-h-[2lh]',
             error && !verified ? 'text-error-ink' : 'text-muted-ink',
           )}
         >
@@ -133,14 +140,18 @@ export function KeyErrorCard({
                 (fix?.reconnectSubscription
                   ? `Your ${subLabel} session expired or needs to be reconnected.`
                   : `Your ${subLabel} session expired. Open Settings → Models to manage your connection.`))
-            : verified
-              ? saved
-                ? `${provider} accepted this API key.${resends ? ' Sending your message again.' : ''}`
-                : `${provider} accepted the new API key.`
-              : (error ??
-                (missing
-                  ? `${fix ? `${provider} needs` : 'This model needs'} an API key.${canFix ? ' Paste one to test the connection.' : ''}`
-                  : `${provider} didn't accept this API key.${canFix ? ' Paste a new one to test the connection.' : ''}`))}
+            : ownConfig
+              ? /\((?:401|403)\)/.test(text)
+                ? 'The endpoint didn’t accept the key from your Claude Code settings. Change it there, then send your message again.'
+                : text
+              : verified
+                ? saved
+                  ? `${provider} accepted this API key.${resends ? ' Sending your message again.' : ''}`
+                  : `${provider} accepted the new API key.`
+                : (error ??
+                  (missing
+                    ? `${fix ? `${provider} needs` : 'This model needs'} an API key.${canFix ? ' Paste one to test the connection.' : ''}`
+                    : `${provider} didn't accept this API key.${canFix ? ' Paste a new one to test the connection.' : ''}`))}
         </p>
         {canFix && !verified && isSubscription && (
           <div className="flex items-center gap-2">
@@ -186,7 +197,7 @@ export function KeyErrorCard({
             )}
           </div>
         )}
-        {canFix && !verified && !isSubscription && (
+        {canFix && !verified && !isSubscription && !ownConfig && (
           <form
             className="flex flex-col"
             onSubmit={e => {

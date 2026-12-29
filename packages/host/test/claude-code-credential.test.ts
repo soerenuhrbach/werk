@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {
   chmodSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -130,7 +129,28 @@ test('a Claude Code connection only works on the user’s own machine it was add
   );
 });
 
-/** A Claude Code set up for a local gateway in its user settings. */
+test('where a Claude Code connection doesn’t work, its models aren’t picked over ones that do', async () => {
+  const {dir, settings} = await openStore();
+  settings.addCredential(input, providers);
+  settings.addCredential(
+    {name: 'OpenAI', providerId: 'openai', apiKey: 'sk-fake'},
+    providers,
+  );
+  // With settings of its own, a model stays listed on every computer.
+  settings.updateModel(MODEL, {effort: 'high'});
+  assert.equal(settings.isModelUsable(settings.model(MODEL)), true);
+  await settings.flush();
+
+  const {settings: hosted} = await openStore(dir, false);
+  assert.ok(hosted.model(MODEL));
+  assert.equal(hosted.isModelUsable(hosted.model(MODEL)), false);
+  assert.deepEqual(
+    [...new Set(hosted.usableModels.map(m => m.providerId))],
+    ['openai'],
+  );
+});
+
+/** A Claude Code set up for a local gateway. */
 async function fakeClaudeCode(t: TestContext) {
   const tokens: unknown[] = [];
 
@@ -176,22 +196,20 @@ async function fakeClaudeCode(t: TestContext) {
   });
 
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const configDir = join(tempDir(), 'config');
-  const cli = join(configDir, 'claude.mjs');
-  const settingsFile = join(configDir, 'settings.json');
-  mkdirSync(configDir);
+  const dir = tempDir();
+  const cli = join(dir, 'claude.mjs');
+  const setupFile = join(dir, 'setup.json');
 
-  const configure = (env: Record<string, string>) =>
-    writeFileSync(settingsFile, JSON.stringify({env}));
+  const configure = (setup: {apiProvider?: string}) =>
+    writeFileSync(setupFile, JSON.stringify(setup));
 
-  configure({
-    ANTHROPIC_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    ANTHROPIC_AUTH_TOKEN: 'token-from-settings',
-  });
+  configure({apiProvider: 'firstParty'});
 
+  // Asked how it's set up, it answers with `setup.json`; given a prompt, it calls the relay with the key it got.
   writeFileSync(
     cli,
     `#!${process.execPath}
+import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 const args = process.argv.slice(2);
@@ -199,18 +217,28 @@ if (args.includes('--version')) {
   console.log('99.0.0 (Claude Code)');
   process.exit(0);
 }
-const env = file => JSON.parse(readFileSync(file, 'utf8')).env;
-const {ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN} = {
-  ...env(${JSON.stringify(settingsFile)}),
-  ...env(args[args.indexOf('--settings') + 1]),
-};
+const asked = args.includes('--bare');
+const env = asked
+  ? {
+      ...process.env,
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:${(server.address() as AddressInfo).port}',
+      ANTHROPIC_AUTH_TOKEN: 'token-from-settings',
+    }
+  : process.env;
+const {werk} = JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers;
+spawn(werk.command, werk.args, {env: {...env, ...werk.env}});
 const frames = [];
 createInterface({input: process.stdin})
-  .on('line', line => frames.push(JSON.parse(line).message))
+  .on('line', line => {
+    const frame = JSON.parse(line);
+    if (!asked) return frames.push(frame.message);
+    const response = {account: JSON.parse(readFileSync(${JSON.stringify(setupFile)}, 'utf8')), effective: {}};
+    console.log(JSON.stringify({type: 'control_response', response: {request_id: frame.request_id, response}}));
+  })
   .on('close', async () => {
-    const res = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', {
+    const res = await fetch(env.ANTHROPIC_BASE_URL + '/v1/messages', {
       method: 'POST',
-      headers: {'content-type': 'application/json', authorization: 'Bearer ' + ANTHROPIC_AUTH_TOKEN},
+      headers: {'content-type': 'application/json', authorization: 'Bearer ' + env.ANTHROPIC_AUTH_TOKEN},
       body: JSON.stringify({model: 'claude-sonnet-5-5', stream: true, messages: frames}),
     });
     await res.text();
@@ -220,16 +248,13 @@ createInterface({input: process.stdin})
   );
   chmodSync(cli, 0o755);
 
-  const vars = {WERK_CLAUDE_PATH: cli, CLAUDE_CONFIG_DIR: configDir};
-  const previous = Object.keys(vars).map(k => [k, process.env[k]] as const);
-  Object.assign(process.env, vars);
+  const previous = process.env.WERK_CLAUDE_PATH;
+  process.env.WERK_CLAUDE_PATH = cli;
   t.after(() => {
     server.close();
 
-    for (const [name, value] of previous) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
+    if (previous === undefined) delete process.env.WERK_CLAUDE_PATH;
+    else process.env.WERK_CLAUDE_PATH = previous;
   });
 
   return {tokens, configure};
@@ -254,7 +279,7 @@ test('checking a Claude Code connection calls the endpoint from the user setting
   assert.equal((await check()).status, 'connected');
   assert.deepEqual(tokens, ['Bearer token-from-settings']);
 
-  configure({CLAUDE_CODE_USE_BEDROCK: '1'});
+  configure({apiProvider: 'bedrock'});
   const refused = await check();
   assert.equal(refused.status, 'error');
   assert.match(refused.statusMessage!, /set up for Amazon Bedrock/);

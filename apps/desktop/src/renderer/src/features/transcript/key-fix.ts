@@ -6,6 +6,8 @@ export interface KeyFix {
   provider: string;
   /** When the failing model uses a subscription credential, its label (e.g. "Claude subscription"). */
   subscriptionLabel?: string;
+  /** The key comes from the user's Claude Code settings, so it can only be changed there. */
+  usesClaudeCodeConfig?: boolean;
   /** Reconnects a subscription credential in place; absent on web where local sign-in isn't available. */
   reconnectSubscription?: () => Promise<void>;
   /** Cancels an in-flight subscription reconnection. */

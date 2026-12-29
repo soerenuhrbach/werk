@@ -1106,7 +1106,7 @@ export class SettingsStore {
     return id ? this.modelIndex().get(id) : undefined;
   }
 
-  /** True when `model` can actually be called from this host (filters out Claude subscriptions from another host, or on a host whose machine isn't its user's own). */
+  /** True when `model` can actually be called from this host (filters out Claude subscriptions and Claude Code connections from another host, or on a host whose machine isn't its user's own). */
   isModelUsable(model: ModelConfig | undefined): boolean {
     if (!model) return false;
     const credential = this.data.credentials.find(
@@ -1117,7 +1117,7 @@ export class SettingsStore {
       return Boolean(this.subscriptionFor(credential));
     }
 
-    return true;
+    return !credential || this.isUsableHere(credential);
   }
 
   private usableModel(id: string | null | undefined): ModelConfig | undefined {
