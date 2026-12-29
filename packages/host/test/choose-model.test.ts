@@ -277,3 +277,31 @@ test('a name several gateway routes share picks the one in use, else the pinned 
     bedrock.id,
   );
 });
+
+test('a model asked for by name runs on an API key first, then on Claude Code', async () => {
+  const {settings, sonnet, opus, chooseModel, credentialId} = await twoModels();
+  settings.setCatalog(catalog);
+  const claudeCode = settings.addCredential(
+    {
+      name: 'Gateway',
+      providerId: 'anthropic',
+      authKind: 'claude-code-key',
+      baseURL: 'https://gateway.example.com',
+      apiKey: 'key',
+    },
+    listProviders(catalog),
+  );
+
+  settings.saveSubscriptionCredential({
+    providerId: 'anthropic',
+    authKind: 'claude-subscription',
+    secretJson: JSON.stringify({type: 'claude_cli', accountId: 'acc-1'}),
+  });
+
+  const asked = () =>
+    chooseModel(settings, {modelId: opus.id}, {model: sonnet.name}).model.id;
+
+  assert.equal(asked(), sonnet.id);
+  settings.removeCredential(credentialId);
+  assert.equal(asked(), `claude-code-key/${claudeCode}/claude-sonnet-5-5`);
+});

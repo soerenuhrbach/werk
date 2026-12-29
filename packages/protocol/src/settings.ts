@@ -192,6 +192,8 @@ export const CredentialSummary = z.object({
   /** Connected plan name for subscription credentials (e.g. "pro", "max"), when available. */
   accountPlan: z.string().optional(),
   hasKey: z.boolean(),
+  /** True when it only works on the computer it was added on, and this host isn't it. */
+  otherDevice: z.boolean().optional(),
   /** The last connection check: "untested" until one has run against the current key and endpoint. */
   status: CredentialStatus,
   /** Why the last check failed, safe to show. */

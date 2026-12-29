@@ -595,6 +595,13 @@ export function AddCredentialDialog({
                   disabled={signingIn}
                   onValueChange={value => {
                     if (!value || signingIn) return;
+
+                    // A gateway's address and headers belong to its key: with an Anthropic key they'd be saved unseen.
+                    if (useClaudeCode || value === 'claude-code-key') {
+                      setBaseURL('');
+                      setHeaderRows([emptyHeaderRow()]);
+                    }
+
                     setSubscriptionAuth(value as typeof subscriptionAuth);
                     setError(null);
                   }}
@@ -760,7 +767,8 @@ export function AddCredentialDialog({
                   <p className="type-small leading-relaxed text-muted-ink">
                     Runs your local Claude Code CLI with this endpoint and key.
                     No Claude account is needed, and your Claude Code settings
-                    are not read.
+                    are not read. Its models are listed separately, so existing
+                    models stay on the connection they use now.
                   </p>
                 )}
                 {(isBifrost || isLocal || useClaudeCode) && (

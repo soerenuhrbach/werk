@@ -40,3 +40,25 @@ test('a connection through Claude Code is told apart from a plan, an API key and
   assert.equal(modelGroupLabel(model, [credential]), 'Claude Code');
   assert.equal(credentialStatus(credential).label, 'Connected');
 });
+
+test('several Claude Code connections are told apart by name', async () => {
+  const {modelAuthBadge, modelGroupLabel} = await load();
+  const both = [credential, {...credential, id: 'other', name: 'Other'}];
+
+  assert.equal(modelAuthBadge(model, both), 'Gateway');
+  assert.equal(modelGroupLabel(model, both), 'Gateway');
+});
+
+test('a connection from another computer isn’t shown as missing its key', async () => {
+  const {credentialStatus} = await load();
+  const elsewhere = {...credential, hasKey: false, otherDevice: true};
+
+  assert.equal(
+    credentialStatus(elsewhere).label,
+    'Not available on this device',
+  );
+  assert.equal(
+    credentialStatus({...credential, hasKey: false}).label,
+    'No key',
+  );
+});

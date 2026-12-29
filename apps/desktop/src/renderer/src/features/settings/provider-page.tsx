@@ -212,7 +212,7 @@ export function ProviderPage({
       .finally(() => setRefreshing(false));
   };
 
-  // Several API keys for one provider share its catalog models; subscription plans have their own models.
+  // Several API keys for one provider share its catalog models; subscription plans and Claude Code have their own.
   const siblings = settings.credentials.filter(
     o =>
       o.providerId === c.providerId &&
@@ -226,10 +226,14 @@ export function ProviderPage({
         ? `custom/${c.id}/${c.providerId}/${id}`
         : isLocalProviderId(c.providerId)
           ? `${c.providerId}/${c.id}/${id}`
-          : `${c.providerId}/${id}`;
+          : c.authKind === 'claude-code-key'
+            ? `${c.authKind}/${c.id}/${id}`
+            : `${c.providerId}/${id}`;
 
   // Show the credential picker when more than one saved credential in the same billing family can serve this model.
   const hasCredentialChoice = (m: ModelSummary) => {
+    if (m.id.startsWith('claude-code-key/')) return false;
+
     const modelSubKind = m.id.startsWith('claude-subscription/')
       ? 'claude-subscription'
       : m.id.startsWith('chatgpt-subscription/')
@@ -240,6 +244,8 @@ export function ProviderPage({
       settings.credentials.filter(o => {
         if (modelSubKind) return o.authKind === modelSubKind;
         if (isSubscriptionCredential(o)) return false;
+        if (o.authKind === 'claude-code-key' && m.source === 'catalog')
+          return o.id === m.credentialId;
 
         return (
           o.adapter === m.adapter ||
@@ -408,6 +414,11 @@ export function ProviderPage({
                 />
               )}
             </>
+          ) : c.otherDevice ? (
+            <SettingsRow
+              title="Not available on this device"
+              description="This connection runs Claude Code on the computer it was added on. Change it there, or add a connection here."
+            />
           ) : c.adapter === 'google-vertex' && !c.hasKey ? (
             <>
               <EditableRow
@@ -526,18 +537,19 @@ export function ProviderPage({
               </Button>
             </SettingsRow>
           )}
-          {(c.adapter === 'openai-compatible' || c.baseURL) && (
-            <EditableRow
-              title={isBifrost ? 'Gateway URL' : 'Base URL'}
-              description={c.baseURL ?? 'The provider’s default endpoint.'}
-              action="Edit"
-              initial={c.baseURL ?? ''}
-              onSave={baseURL =>
-                run(() => onCredentials.update(c.id, {baseURL}))
-              }
-            />
-          )}
-          {!isSubscriptionCredential(c) && (
+          {!c.otherDevice &&
+            (c.adapter === 'openai-compatible' || c.baseURL) && (
+              <EditableRow
+                title={isBifrost ? 'Gateway URL' : 'Base URL'}
+                description={c.baseURL ?? 'The provider’s default endpoint.'}
+                action="Edit"
+                initial={c.baseURL ?? ''}
+                onSave={baseURL =>
+                  run(() => onCredentials.update(c.id, {baseURL}))
+                }
+              />
+            )}
+          {!c.otherDevice && !isSubscriptionCredential(c) && (
             <CustomHeadersRow
               headers={c.headers}
               onSave={headers => onCredentials.update(c.id, {headers})}

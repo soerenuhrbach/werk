@@ -28,6 +28,16 @@ export function subscriptionLabel(c: CredentialSummary): string | null {
   return null;
 }
 
+/** What tells a Claude Code connection's models apart: its name, once there is more than one. */
+function claudeCodeLabel(
+  c: CredentialSummary,
+  credentials: readonly CredentialSummary[],
+): string {
+  return credentials.filter(o => o.authKind === 'claude-code-key').length > 1
+    ? c.name
+    : 'Claude Code';
+}
+
 /**
  * Short billing/auth badge for a model in pickers when it runs on a subscription
  * or when its provider has multiple credentials (e.g. both subscription and API key).
@@ -53,7 +63,8 @@ export function modelAuthBadge(
   const cred = credentials.find(c => c.id === model.credentialId);
   if (!cred) return null;
 
-  if (cred.authKind === 'claude-code-key') return 'Claude Code';
+  if (cred.authKind === 'claude-code-key')
+    return claudeCodeLabel(cred, credentials);
   if (cred.isLocal) return 'Local';
   if (cred.authKind === 'claude-subscription') return 'Claude plan';
   if (cred.authKind === 'chatgpt-subscription') return 'ChatGPT plan';
@@ -79,7 +90,8 @@ export function modelGroupLabel(
   const cred = credentials.find(c => c.id === model.credentialId);
   if (!cred) return model.providerName;
 
-  if (cred.authKind === 'claude-code-key') return 'Claude Code';
+  if (cred.authKind === 'claude-code-key')
+    return claudeCodeLabel(cred, credentials);
   if (cred.authKind === 'claude-subscription') return 'Claude plan';
   if (cred.authKind === 'chatgpt-subscription') return 'ChatGPT plan';
 
@@ -126,6 +138,9 @@ export function credentialStatus(c: CredentialSummary): {
   label: string;
   pulse?: boolean;
 } {
+  if (c.otherDevice)
+    return {tone: 'idle', label: 'Not available on this device'};
+
   if (!hasCredentialAuth(c)) {
     return {
       tone: 'warn',

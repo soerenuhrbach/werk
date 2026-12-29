@@ -25,7 +25,7 @@ import {plural} from '../../../shared/units.ts';
 import {type ActionNeeds, appActionTool} from '../tools/action-tool.ts';
 import {fail, ok, type ToolResult} from '../tools/define-tool.ts';
 import type {Approved, ProposalOf} from './app-tool.ts';
-import {norm, pick} from './pick.ts';
+import {norm, pick, PREFER_API_KEY_MODEL} from './pick.ts';
 
 /** Per-thread settings snapshot beyond model and approval policy. */
 interface ThreadSettingsSnapshot {
@@ -220,9 +220,7 @@ export function settingsAppTool(opts: SettingsAppToolOptions) {
       [
         m => norm(m.id) === norm(query),
         m => m.id === activeId,
-        m =>
-          !m.id.startsWith('claude-subscription/') &&
-          !m.id.startsWith('chatgpt-subscription/'),
+        ...PREFER_API_KEY_MODEL,
       ],
     );
   };
@@ -1031,8 +1029,14 @@ function formatView(
       );
     } else {
       const where = c.baseURL ? ` · ${c.baseURL}` : '';
+      const key = c.otherDevice
+        ? 'only works on the computer it was added on'
+        : c.hasKey
+          ? 'key saved'
+          : 'no key';
+
       lines.push(
-        `- ${c.name} (${c.providerName})${where} · ${c.hasKey ? 'key saved' : 'no key'} · used by ${plural(c.modelCount, 'model')}`,
+        `- ${c.name} (${c.providerName})${where} · ${key} · used by ${plural(c.modelCount, 'model')}`,
       );
     }
   }

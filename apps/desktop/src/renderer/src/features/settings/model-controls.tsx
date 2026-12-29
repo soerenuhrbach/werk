@@ -45,7 +45,12 @@ export function ModelControls({
   const usable = credentials.filter(c => {
     if (modelSubKind)
       return c.authKind === modelSubKind || c.id === model.credentialId;
-    if (isSubscriptionCredential(c)) return c.id === model.credentialId;
+    // Plans and Claude Code list catalog models of their own; a custom model can still be moved to Claude Code.
+    if (
+      isSubscriptionCredential(c) ||
+      (c.authKind === 'claude-code-key' && model.source === 'catalog')
+    )
+      return c.id === model.credentialId;
 
     return (
       c.adapter === model.adapter ||

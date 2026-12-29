@@ -249,6 +249,9 @@ export function findModel(
   const model =
     matches.find(m => m.id === wanted) ??
     matches.find(m => m.id === settings.defaultModelId) ??
+    matches.find(
+      m => !isSubModel(m.id) && !m.id.startsWith('claude-code-key/'),
+    ) ??
     matches.find(m => !isSubModel(m.id)) ??
     matches[0];
 

@@ -78,3 +78,30 @@ test('findModel matches provider/model on subscription-only setups and prefers A
     apiGpt.id,
   );
 });
+
+test('findModel prefers an API key, then Claude Code, then a plan', () => {
+  const model = {
+    name: 'Claude Sonnet 5.5',
+    providerId: 'anthropic',
+    modelId: 'claude-sonnet-5-5',
+  };
+
+  const plan = fakeModel({
+    ...model,
+    id: 'claude-subscription/claude-sonnet-5-5',
+  });
+
+  const claudeCode = fakeModel({
+    ...model,
+    id: 'claude-code-key/gateway/claude-sonnet-5-5',
+  });
+
+  const apiKey = fakeModel({...model, id: 'anthropic/claude-sonnet-5-5'});
+  const all = [plan, claudeCode, apiKey];
+
+  assert.equal(findModel(fakeSettings(all), model.name).id, apiKey.id);
+  assert.equal(
+    findModel(fakeSettings([plan, claudeCode]), model.name).id,
+    claudeCode.id,
+  );
+});

@@ -39,7 +39,7 @@ import {z} from 'zod';
 
 import {MODEL_SILENCE_TIMEOUT_MS} from '../../../control/loop/model-retry.ts';
 import {modelWait} from '../../../control/loop/model-wait.ts';
-import type {Catalog, CatalogModel} from '../catalog.ts';
+import {baseURLProblem, type Catalog, type CatalogModel} from '../catalog.ts';
 
 /**
  * A Claude Code failure: `message` says what happened and what to do; `detail` keeps what Claude Code itself printed
@@ -602,6 +602,26 @@ export function claudeChildEnv(configDir?: string): NodeJS.ProcessEnv {
   });
 
   return env;
+}
+
+/** Lets the CLI reach the relay on this machine directly, also where a proxy is set for everything else. */
+function skipProxyForRelay(env: NodeJS.ProcessEnv): void {
+  const hosts: string[] = [];
+
+  // Any casing, since Windows treats them as one variable.
+  for (const [name, value] of Object.entries(env)) {
+    if (name.toUpperCase() !== 'NO_PROXY') continue;
+    if (value?.trim()) hosts.push(value.trim());
+    delete env[name];
+  }
+
+  // "*" already covers every host, and may only count on its own.
+  const noProxy = hosts.includes('*')
+    ? '*'
+    : [...new Set([...hosts, '127.0.0.1'])].join(',');
+
+  env.NO_PROXY = noProxy;
+  env.no_proxy = noProxy;
 }
 
 function runClaude(
@@ -1965,24 +1985,18 @@ export interface ClaudeCodeEndpoint {
   headers?: Record<string, string>;
 }
 
-/** Why Claude Code can't be pointed at a base URL, or null if it can: keys only travel over HTTPS or to this machine. */
+/**
+ * Why Claude Code can't be pointed at a base URL, or null if it can. The rule is the one for any endpoint (HTTPS, or
+ * plain HTTP on this machine or a private network), and nothing may follow the path, since the relay adds to it.
+ */
 export function claudeCodeEndpointProblem(baseURL: string): string | null {
-  let url: URL;
+  const problem = baseURLProblem(baseURL);
+  if (problem) return problem;
+  const {search, hash} = new URL(baseURL);
 
-  try {
-    url = new URL(baseURL);
-  } catch {
-    return "The base URL isn't a valid URL.";
-  }
-
-  if (url.username || url.password)
-    return 'Put the key in the API key field, not in the URL.';
-  if (url.search || url.hash)
-    return "The base URL can't contain a query or fragment.";
-
-  return isHttpsOrLoopback(url)
-    ? null
-    : 'The base URL must use https:// (plain http:// is only allowed for localhost).';
+  return search || hash
+    ? "The base URL can't contain a query or fragment."
+    : null;
 }
 
 function isHttpsOrLoopback(url: URL): boolean {
@@ -2530,7 +2544,7 @@ export function createClaudeCodeFetch(
     ? endpoint.baseURL.replace(/\/+$/, '').replace(/\/v1$/, '')
     : (options.upstream ?? 'https://api.anthropic.com');
 
-  if (!isHttpsOrLoopback(new URL(upstream))) {
+  if (!endpoint && !isHttpsOrLoopback(new URL(upstream))) {
     throw new Error(
       'Claude upstream must be HTTPS or a loopback test fixture.',
     );
@@ -2827,7 +2841,9 @@ export function createClaudeCodeFetch(
 
       if (endpoint) {
         delete env.ANTHROPIC_CUSTOM_HEADERS;
-        env.ANTHROPIC_API_KEY = endpoint.apiKey;
+        // Not the real key: the relay adds that, so it reaches the endpoint only, wherever else the CLI is made to go.
+        env.ANTHROPIC_API_KEY = 'n8n-werk-relay';
+        skipProxyForRelay(env);
       }
 
       env.ANTHROPIC_BASE_URL = relay.url;
@@ -2894,6 +2910,7 @@ export function createClaudeCodeFetch(
       const events: Array<Record<string, unknown>> = [];
       let notify: (() => void) | undefined;
       let closed = false;
+      let exitCode: number | null = null;
       let nativeError: {code?: string; text: string} | undefined;
       const lines = createInterface({input: active.stdout!});
       lines.on('line', line => {
@@ -2924,8 +2941,9 @@ export function createClaudeCodeFetch(
         } catch {}
       });
 
-      active.on('close', () => {
+      active.on('close', code => {
         closed = true;
+        exitCode = code;
         notify?.();
       });
 
@@ -3064,11 +3082,24 @@ export function createClaudeCodeFetch(
           );
         }
 
-        const status = nativeError?.code
-          ? NATIVE_ERROR_STATUS[nativeError.code]
-          : undefined;
+        // A server answered the CLI, but not through the relay. Settings an organization manages win over Werk's.
+        const bypassed =
+          Boolean(endpoint) &&
+          !nativeRequest &&
+          (nativeError
+            ? Object.hasOwn(NATIVE_ERROR_STATUS, nativeError.code ?? '')
+            : exitCode === 0);
+
+        // Never a 401 then: another key for the endpoint wouldn't help.
+        const status = bypassed
+          ? 400
+          : nativeError?.code
+            ? NATIVE_ERROR_STATUS[nativeError.code]
+            : undefined;
 
         const detail =
+          (bypassed &&
+            `Claude Code didn't use this connection's endpoint. Settings managed by your organization may send it elsewhere.${nativeError ? ` It reported: ${nativeError.text}` : ''}`) ||
           nativeError?.text ||
           stderr.join('').trim().slice(-400) ||
           'Claude Code exited before sending the request.';

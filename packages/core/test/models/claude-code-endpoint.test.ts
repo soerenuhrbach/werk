@@ -84,6 +84,44 @@ require('node:readline').createInterface({input: process.stdin})
 
 chmodSync(cli, 0o755);
 
+/**
+ * A Claude Code whose endpoint an organization's settings fix, so it never asks the relay. It answers like the real one:
+ * exit code 0 when that endpoint took the request, an error message when it didn't.
+ */
+function managedCli(url: string): string {
+  const path = join(dir, `managed-${new URL(url).port}`);
+
+  writeFileSync(
+    path,
+    `#!${process.execPath}
+if (process.argv.includes('--version')) {
+  console.log('2.1.280 (Claude Code)');
+  process.exit(0);
+}
+process.stdin.resume().on('end', async () => {
+  const res = await fetch(${JSON.stringify(url)} + '/v1/messages', {
+    method: 'POST',
+    headers: {'x-api-key': process.env.ANTHROPIC_API_KEY},
+    body: '{}',
+  });
+  await res.text();
+  if (res.ok) process.exit(0);
+  console.log(JSON.stringify({
+    type: 'assistant',
+    error: 'authentication_failed',
+    message: {content: [{type: 'text', text: 'Invalid API key'}]},
+  }));
+  process.exit(1);
+});
+`,
+    'utf8',
+  );
+
+  chmodSync(path, 0o755);
+
+  return path;
+}
+
 interface Received {
   url: string;
   headers: IncomingHttpHeaders;
@@ -197,11 +235,66 @@ test('a custom endpoint gets the key entered for it, never a Claude sign-in', as
   assert.equal(args[args.indexOf('--setting-sources') + 1], '');
   assert.notEqual(env.CLAUDE_CONFIG_DIR, '/home/someone/.claude');
   assert.equal(existsSync(env.CLAUDE_CONFIG_DIR!), false);
-  assert.equal(env.ANTHROPIC_API_KEY, KEY);
+  // Only the relay knows the key.
+  assert.ok(env.ANTHROPIC_API_KEY);
+  assert.doesNotMatch(readFileSync(seenFile, 'utf8'), new RegExp(KEY));
   assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);
   assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
   assert.equal(env.ANTHROPIC_CUSTOM_HEADERS, undefined);
   assert.equal(existsSync(join(dir, 'asked-for-account')), false);
+});
+
+test('the CLI reaches the relay directly where a proxy is set', async t => {
+  const {url} = await gateway(t);
+  setEnv(t, {HTTP_PROXY: 'http://proxy.example.com:8080'});
+
+  const noProxy = async (value: string) => {
+    setEnv(t, {NO_PROXY: value});
+    const res = await createClaudeCodeFetch({
+      command: cli,
+      endpoint: {baseURL: url, apiKey: KEY},
+    })('https://api.anthropic.com/v1/messages', request);
+
+    assert.equal(res.status, 200);
+    const {env} = JSON.parse(readFileSync(seenFile, 'utf8')) as {
+      env: Record<string, string>;
+    };
+
+    assert.equal(env.no_proxy, env.NO_PROXY);
+
+    return env.NO_PROXY;
+  };
+
+  assert.equal(await noProxy(''), '127.0.0.1');
+  assert.equal(
+    await noProxy('internal.example.com'),
+    'internal.example.com,127.0.0.1',
+  );
+  assert.equal(await noProxy('*'), '*');
+});
+
+test('a CLI sent to another endpoint never takes the key there, and that is reported', async t => {
+  const {url, received} = await gateway(t);
+
+  for (const status of [200, 401]) {
+    const managed = await gateway(t, res => {
+      res.writeHead(status);
+      res.end();
+    });
+
+    const res = await createClaudeCodeFetch({
+      command: managedCli(managed.url),
+      endpoint: {baseURL: url, apiKey: KEY},
+    })('https://api.anthropic.com/v1/messages', request);
+
+    // Not a 401, which would ask the user for another key.
+    assert.equal(res.status, 400);
+    assert.match(await res.text(), /didn't use this connection's endpoint/);
+    assert.equal(managed.received.length, 1);
+    assert.doesNotMatch(JSON.stringify(managed.received), new RegExp(KEY));
+  }
+
+  assert.equal(received.length, 0);
 });
 
 test('a custom endpoint may be entered with or without /v1, and under a path', async t => {
@@ -241,20 +334,37 @@ test('a Claude sign-in entered as a key or header is refused before anything is 
     );
 });
 
-test('a custom endpoint must use HTTPS or be on this machine', () => {
+test('a custom endpoint must use HTTPS, or be on this machine or a private network', () => {
   for (const ok of [
     'https://gateway.example.com',
     'https://gateway.example.com/v1',
     'http://localhost:4000',
     'http://127.0.0.1:4000',
     'http://[::1]:4000',
+    'http://192.168.1.10:4000',
+    'http://10.0.0.5:4000',
+    'http://172.16.0.5:4000',
+    'http://[fd00::5]:4000',
+    'http://gateway.local:4000',
   ])
     assert.equal(claudeCodeEndpointProblem(ok), null, ok);
+
+  for (const open of [
+    'http://gateway.example.com',
+    'http://203.0.113.10:4000',
+    'http://172.32.0.5:4000',
+    'http://[2001:db8::5]:4000',
+    'http://192.168.1.10.example.com',
+  ])
+    assert.match(
+      claudeCodeEndpointProblem(open) ?? '',
+      /must use https:.*localhost or local network/,
+      open,
+    );
 
   for (const bad of [
     'gateway.example.com',
     'http://gateway.example.com',
-    'http://192.168.1.10:4000',
     'https://user:key@gateway.example.com',
     'https://gateway.example.com?key=1',
   ]) {

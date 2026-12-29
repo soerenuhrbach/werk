@@ -722,13 +722,22 @@ function Applied({
 
     case 'settings.addModels': {
       const added = r.models.flatMap(a => {
-        const m = settings.models.find(m =>
-          a.kind === 'catalog'
-            ? m.id === `${a.providerId}/${a.modelId}`
-            : m.source === 'custom' &&
-              m.modelId === a.modelId &&
-              m.name === a.name,
-        );
+        const m =
+          settings.models.find(m =>
+            a.kind === 'catalog'
+              ? m.id === `${a.providerId}/${a.modelId}`
+              : m.source === 'custom' &&
+                m.modelId === a.modelId &&
+                m.name === a.name,
+          ) ??
+          // Claude Code lists the provider's models under ids of its own.
+          settings.models.find(
+            m =>
+              a.kind === 'catalog' &&
+              m.id.startsWith('claude-code-key/') &&
+              m.providerId === a.providerId &&
+              m.modelId === a.modelId,
+          );
 
         return m ? [m] : [];
       });

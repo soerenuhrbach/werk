@@ -981,11 +981,18 @@ export class SettingsStore {
     );
   }
 
+  /** Whether a connection lists its provider's models as its own, apart from those the provider's API keys share. */
+  private hasOwnModels(c: StoredCredential): boolean {
+    return this.isSubscriptionCredential(c) || c.authKind === 'claude-code-key';
+  }
+
   private catalogModelIdForCredential(
     c: Pick<StoredCredential, 'id' | 'providerId' | 'authKind'>,
     modelId: string,
   ): string {
     if (this.isSubscriptionCredential(c)) return `${c.authKind}/${modelId}`;
+    if (c.authKind === 'claude-code-key')
+      return `${c.authKind}/${c.id}/${modelId}`;
     if (c.providerId === 'custom')
       return `custom/${c.id}/${c.providerId}/${modelId}`;
     if (isLocalProvider(c.providerId))
@@ -1105,7 +1112,7 @@ export class SettingsStore {
     return id ? this.modelIndex().get(id) : undefined;
   }
 
-  /** True when `model` can actually be called from this host (filters out Claude subscriptions from another host, or on a host whose machine isn't its user's own). */
+  /** True when `model` can actually be called from this host (filters out Claude subscriptions and Claude Code connections from another host, or on a host whose machine isn't its user's own). */
   isModelUsable(model: ModelConfig | undefined): boolean {
     if (!model) return false;
     const credential = this.data.credentials.find(
@@ -1116,7 +1123,7 @@ export class SettingsStore {
       return Boolean(this.subscriptionFor(credential));
     }
 
-    return true;
+    return !credential || this.isUsableHere(credential);
   }
 
   private usableModel(id: string | null | undefined): ModelConfig | undefined {
@@ -1428,7 +1435,12 @@ export class SettingsStore {
 
     const credential: StoredCredential = {
       id: randomUUID(),
-      name: input.name.trim() || provider?.name || 'Custom endpoint',
+      name:
+        input.name.trim() ||
+        (input.authKind === 'claude-code-key'
+          ? this.uniqueConnectionName('Claude Code', new URL(baseURL!).host)
+          : provider?.name) ||
+        'Custom endpoint',
       providerId: input.providerId,
       adapter,
       baseURL,
@@ -1455,8 +1467,10 @@ export class SettingsStore {
       if (
         m.source === 'catalog' &&
         m.providerId === credential.providerId &&
+        !this.hasOwnModels(credential) &&
         !m.id.startsWith('claude-subscription/') &&
         !m.id.startsWith('chatgpt-subscription/') &&
+        !m.id.startsWith('claude-code-key/') &&
         adapterMatch &&
         // Also models whose credential's key can't be read, e.g. one the OS keychain encrypted before keys moved to
         // auth.json: otherwise adding the key again leaves them on the old, keyless credential.
@@ -1548,7 +1562,7 @@ export class SettingsStore {
 
     const credential: StoredCredential = {
       id: randomUUID(),
-      name: this.uniqueSubscriptionName(defaultName, input.accountEmail),
+      name: this.uniqueConnectionName(defaultName, input.accountEmail),
       providerId: input.providerId,
       adapter: input.providerId,
       authKind: input.authKind,
@@ -1587,21 +1601,19 @@ export class SettingsStore {
     return credential.id;
   }
 
-  private uniqueSubscriptionName(
-    baseName: string,
-    accountEmail?: string,
-  ): string {
+  /** `baseName`, or with `detail` (an account or server) or a number when another connection has that name. */
+  private uniqueConnectionName(baseName: string, detail?: string): string {
     const used = new Set(
       this.data.credentials.map(c => c.name.trim().toLowerCase()),
     );
 
     if (!used.has(baseName.toLowerCase())) return baseName;
 
-    const email = accountEmail?.trim();
+    const suffix = detail?.trim();
 
-    if (email) {
-      const withEmail = `${baseName} (${email})`;
-      if (!used.has(withEmail.toLowerCase())) return withEmail;
+    if (suffix) {
+      const withDetail = `${baseName} (${suffix})`;
+      if (!used.has(withDetail.toLowerCase())) return withDetail;
     }
 
     let n = 2;
@@ -1870,6 +1882,19 @@ export class SettingsStore {
     ) {
       throw new Error(
         'Subscription credentials cannot be edited with an API key, custom endpoint, or custom headers. Reconnect your subscription in Settings → Models.',
+      );
+    }
+
+    // A key saved here would replace the one the connection works with on its own computer, and still not work here.
+    if (
+      credential.authKind === 'claude-code-key' &&
+      !this.isUsableHere(credential) &&
+      (u.apiKey !== undefined ||
+        u.baseURL !== undefined ||
+        u.headers !== undefined)
+    ) {
+      throw new Error(
+        'This connection only works on the computer it was added on. Change it there, or add a new one here.',
       );
     }
 
@@ -2227,7 +2252,7 @@ export class SettingsStore {
                 c =>
                   c.providerId === config!.providerId &&
                   c.adapter === adapter &&
-                  !this.isSubscriptionCredential(c),
+                  !this.hasOwnModels(c),
               )?.id ??
               this.data.credentials.find(
                 c =>
@@ -2295,6 +2320,8 @@ export class SettingsStore {
         } else if (this.isSubscriptionCredential(endpoint)) {
           // Subscription models stay separate from API-key catalog models for the same provider.
           config.id = `${endpoint.authKind}/${input.modelId}`;
+        } else if (endpoint?.authKind === 'claude-code-key') {
+          config.id = this.catalogModelIdForCredential(endpoint, input.modelId);
         }
       }
 
@@ -2514,6 +2541,9 @@ export class SettingsStore {
             ? Boolean(this.subscriptionFor(c))
             : this.isUsableHere(c) &&
               Boolean(this.decrypt(this.auth.credentials?.[c.id])),
+        ...(c.authKind === 'claude-code-key' && !this.isUsableHere(c)
+          ? {otherDevice: true}
+          : {}),
         status: this.checking.has(c.id)
           ? 'checking'
           : !c.check
@@ -2522,7 +2552,9 @@ export class SettingsStore {
               ? 'connected'
               : 'error',
         statusMessage: c.check?.ok === false ? c.check.message : undefined,
-        ...(isLocalBaseURL(
+        // A gateway for Claude Code passes requests on, wherever it runs, so its models aren't local ones.
+        ...(c.authKind !== 'claude-code-key' &&
+        isLocalBaseURL(
           c.baseURL ??
             localProviderDef(c.providerId)?.defaultBaseURL ??
             catalog[c.providerId]?.baseURL,

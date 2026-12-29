@@ -5,6 +5,16 @@ export const norm = (s: string) =>
     .replace(/[\s._/-]+/g, ' ')
     .trim();
 
+const isPlanModel = (m: {id: string}) =>
+  m.id.startsWith('claude-subscription/') ||
+  m.id.startsWith('chatgpt-subscription/');
+
+/** For `pick`, among models of one name: the one on an API key, else on Claude Code with a key, else on a plan. */
+export const PREFER_API_KEY_MODEL: readonly ((m: {id: string}) => boolean)[] = [
+  m => !isPlanModel(m) && !m.id.startsWith('claude-code-key/'),
+  m => !isPlanModel(m),
+];
+
 /**
  * The one item `query` names: an exact match on any of its names, else the only partial one. When several items share
  * the exact name (a gateway can list one model under several routes), the first test in `prefer` that only one of them

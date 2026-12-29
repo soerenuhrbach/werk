@@ -33,7 +33,11 @@ export type {
   WorkspacePlan,
   WorkspacePlanInput,
 } from './control/capabilities/app/workspace-tool.ts';
-export {norm, pick} from './control/capabilities/app/pick.ts';
+export {
+  norm,
+  pick,
+  PREFER_API_KEY_MODEL,
+} from './control/capabilities/app/pick.ts';
 export type {SettingsHost} from './control/capabilities/app/settings-tool.ts';
 export {
   threadAppTool,

@@ -1,4 +1,9 @@
-import {type ModelConfig, norm, pick} from '@n8n-werk/core';
+import {
+  type ModelConfig,
+  norm,
+  pick,
+  PREFER_API_KEY_MODEL,
+} from '@n8n-werk/core';
 
 import type {SettingsStore} from '../stores/settings-store';
 import type {ThreadMeta} from '../stores/workspace/types';
@@ -110,9 +115,7 @@ export function chooseModel(
           m => norm(m.id) === norm(requested),
           m => m.id === current?.id,
           m => settings.favoriteModels.some(f => f.modelId === m.id),
-          m =>
-            !m.id.startsWith('claude-subscription/') &&
-            !m.id.startsWith('chatgpt-subscription/'),
+          ...PREFER_API_KEY_MODEL,
         ],
       )
     : current;

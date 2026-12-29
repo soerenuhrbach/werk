@@ -22,7 +22,9 @@ import {SettingsStore} from '../src/stores/settings-store.ts';
 import {testEnv} from './host-env.ts';
 
 const KEY = 'sk-gateway-first';
-const MODEL = 'anthropic/claude-sonnet-5-5';
+const API_KEY_MODEL = 'anthropic/claude-sonnet-5-5';
+/** The same model on a Claude Code connection. */
+const modelOn = (id: string) => `claude-code-key/${id}/claude-sonnet-5-5`;
 const catalog = snapshotCatalog();
 const providers = listProviders(catalog);
 const dirs: string[] = [];
@@ -61,8 +63,8 @@ test('a Claude Code connection keeps its key encrypted and connects models throu
   const id = settings.addCredential(input, providers);
   await settings.flush();
 
-  assert.equal(settings.model(MODEL)?.credentialId, id);
-  const connection = settings.connection(MODEL)!;
+  assert.equal(settings.model(modelOn(id))?.credentialId, id);
+  const connection = settings.connection(modelOn(id))!;
   assert.equal(connection.config.baseURL, input.baseURL);
   assert.deepEqual(connection.keys, {model: KEY, claudeCode: true});
   assert.deepEqual(connection.env, {});
@@ -76,6 +78,63 @@ test('a Claude Code connection keeps its key encrypted and connects models throu
     assert.ok(!readFileSync(join(dir, file), 'utf8').includes(KEY), file);
 });
 
+test('a Claude Code connection has models of its own next to an API key’s, whichever came first', async () => {
+  const apiKey = {name: 'Direct', providerId: 'anthropic', apiKey: 'sk-direct'};
+
+  for (const first of [apiKey, input]) {
+    const {settings} = await openStore();
+    settings.addCredential(first, providers);
+    settings.addCredential(first === input ? apiKey : input, providers);
+    const id = settings.credentials.find(c => c.authKind)!.id;
+
+    const direct = settings.connection(API_KEY_MODEL)!;
+    assert.deepEqual(direct.keys, {model: 'sk-direct'});
+    assert.equal(direct.config.baseURL, undefined);
+
+    const gateway = settings.connection(modelOn(id))!;
+    assert.deepEqual(gateway.keys, {model: KEY, claudeCode: true});
+    assert.equal(gateway.config.baseURL, input.baseURL);
+
+    // Added by hand, a model goes to the connection it was added for, or else to the API key.
+    const model = {
+      kind: 'catalog' as const,
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-5-5',
+    };
+
+    assert.deepEqual(
+      settings.addModels([model, {...model, credentialId: id}], catalog),
+      [API_KEY_MODEL, modelOn(id)],
+    );
+    assert.deepEqual(settings.connection(API_KEY_MODEL)!.keys, direct.keys);
+    assert.deepEqual(settings.connection(modelOn(id))!.keys, gateway.keys);
+
+    settings.removeCredential(id);
+    assert.equal(settings.model(modelOn(id)), undefined);
+    assert.deepEqual(settings.connection(API_KEY_MODEL)!.keys, direct.keys);
+  }
+});
+
+test('two Claude Code connections each keep their models, and get names that differ', async () => {
+  const {settings} = await openStore();
+  const add = (host: string) =>
+    settings.addCredential(
+      {...input, name: '', baseURL: `https://${host}`},
+      providers,
+    );
+
+  const ids = [add('one.example.com'), add('two.example.com')];
+
+  assert.deepEqual(
+    settings.credentials.map(c => c.name),
+    ['Claude Code', 'Claude Code (two.example.com)'],
+  );
+  assert.deepEqual(
+    ids.map(id => settings.connection(modelOn(id))!.config.baseURL),
+    ['https://one.example.com', 'https://two.example.com'],
+  );
+});
+
 test('a Claude Code connection needs a safe base URL, a key and the user’s own machine', async () => {
   const {settings} = await openStore();
   const add = (change: Partial<typeof input> & Record<string, unknown>) => () =>
@@ -83,7 +142,8 @@ test('a Claude Code connection needs a safe base URL, a key and the user’s own
 
   assert.throws(add({baseURL: undefined}), /base URL/);
   assert.throws(add({baseURL: 'http://gateway.example.com'}), /https/);
-  assert.throws(add({baseURL: 'http://192.168.1.10:4000'}), /https/);
+  assert.throws(add({baseURL: 'http://203.0.113.10:4000'}), /https/);
+  assert.throws(add({baseURL: 'https://gateway.example.com?key=1'}), /query/);
   assert.throws(add({apiKey: ''}), /API key/);
   assert.throws(add({apiKey: 'sk-ant-oat01-fake'}), /setup tokens/);
   assert.throws(add({providerId: 'openai'}), /Anthropic/);
@@ -97,6 +157,23 @@ test('a Claude Code connection needs a safe base URL, a key and the user’s own
   assert.throws(
     () => hosted.settings.addCredential(input, providers),
     /your own computer/,
+  );
+});
+
+test('a Claude Code gateway on the local network takes plain HTTP, but isn’t shown as a local model server', async () => {
+  const {settings} = await openStore();
+  const baseURL = 'http://192.168.1.10:4000';
+  const id = settings.addCredential({...input, baseURL}, providers);
+  assert.equal(settings.connection(modelOn(id))!.config.baseURL, baseURL);
+
+  const {credentials, models} = settings.toPublic(catalog);
+  assert.equal(credentials[0]!.isLocal, undefined);
+  assert.equal(models.find(m => m.id === modelOn(id))!.isLocal, undefined);
+
+  settings.updateCredential(id, {baseURL: 'http://10.0.0.5:4000', apiKey: KEY});
+  assert.equal(
+    settings.connection(modelOn(id))!.config.baseURL,
+    'http://10.0.0.5:4000',
   );
 });
 
@@ -127,13 +204,13 @@ test('changing a Claude Code connection’s endpoint keeps the same rules', asyn
       }),
     /never sent to a custom endpoint/,
   );
-  assert.equal(settings.connection(MODEL)!.config.baseURL, input.baseURL);
+  assert.equal(settings.connection(modelOn(id))!.config.baseURL, input.baseURL);
 
   settings.updateCredential(id, {
     baseURL: 'https://other.example.com',
     apiKey: 'sk-gateway-second',
   });
-  const {config, keys} = settings.connection(MODEL)!;
+  const {config, keys} = settings.connection(modelOn(id))!;
   assert.equal(config.baseURL, 'https://other.example.com');
   assert.deepEqual(keys, {model: 'sk-gateway-second', claudeCode: true});
 });
@@ -141,12 +218,50 @@ test('changing a Claude Code connection’s endpoint keeps the same rules', asyn
 test('a Claude Code connection isn’t used on a host other than the one it was added on', async () => {
   const {dir, settings} = await openStore();
   const id = settings.addCredential(input, providers);
+  settings.addCredential(
+    {name: 'OpenAI', providerId: 'openai', apiKey: 'sk-openai'},
+    providers,
+  );
+  // Saved with the settings, as a model is once it's changed.
+  settings.updateModel(modelOn(id), {contextLimit: 100_000});
+  settings.update({defaultModelId: modelOn(id)});
+  assert.equal(settings.modelFor(null)?.id, modelOn(id));
+  assert.equal(
+    settings.toPublic(catalog).credentials[0]!.otherDevice,
+    undefined,
+  );
   await settings.flush();
 
   const {settings: hosted} = await openStore(dir, false);
-  assert.equal(hosted.connection(MODEL), undefined);
+  assert.equal(hosted.connection(modelOn(id)), undefined);
   assert.equal(hosted.credentialProbe(id, catalog), undefined);
-  assert.equal(hosted.toPublic(catalog).credentials[0]!.hasKey, false);
+  const shown = hosted.toPublic(catalog).credentials[0]!;
+  assert.equal(shown.hasKey, false);
+  assert.equal(shown.otherDevice, true);
+
+  // Work goes on with a model that can be called here.
+  assert.equal(hosted.isModelUsable(hosted.model(modelOn(id))), false);
+  assert.equal(hosted.modelFor(modelOn(id))?.providerId, 'openai');
+
+  // Nothing saved here replaces what the connection works with on its own computer.
+  for (const change of [
+    {apiKey: 'sk-from-the-other-computer'},
+    {baseURL: 'https://other.example.com', apiKey: KEY},
+    {headers: {'X-Team': 'docs'}},
+  ])
+    assert.throws(
+      () => hosted.updateCredential(id, change),
+      /only works on the computer it was added on/,
+    );
+  hosted.updateCredential(id, {name: 'Office gateway'});
+  await hosted.flush();
+
+  const {settings: back} = await openStore(dir);
+  assert.equal(back.credentials[0]!.name, 'Office gateway');
+  assert.deepEqual(back.connection(modelOn(id))!.keys, {
+    model: KEY,
+    claudeCode: true,
+  });
 });
 
 /** A gateway that takes any key but `sk-gateway-bad`, and a Claude Code that signs in with the key it's given. */
@@ -272,7 +387,8 @@ test('checking a Claude Code connection calls its endpoint through the CLI', asy
 });
 
 test('trying a new key for a Claude Code model goes through the CLI too', async t => {
-  const {settings, keys} = await fakeSetup(t);
+  const {settings, id, keys} = await fakeSetup(t);
+  const model = modelOn(id);
   const handlers = settingsHandlers({
     settings,
     catalog,
@@ -281,12 +397,12 @@ test('trying a new key for a Claude Code model goes through the CLI too', async 
   } as unknown as AppContext);
 
   await assert.rejects(
-    async () => handlers.testModelKey(MODEL, 'sk-gateway-bad'),
+    async () => handlers.testModelKey(model, 'sk-gateway-bad'),
     /Unknown key/,
   );
-  assert.equal(settings.connection(MODEL)!.keys.model, KEY);
+  assert.equal(settings.connection(model)!.keys.model, KEY);
 
-  await handlers.testModelKey(MODEL, 'sk-gateway-new');
-  assert.equal(settings.connection(MODEL)!.keys.model, 'sk-gateway-new');
+  await handlers.testModelKey(model, 'sk-gateway-new');
+  assert.equal(settings.connection(model)!.keys.model, 'sk-gateway-new');
   assert.deepEqual(keys, ['sk-gateway-bad', 'sk-gateway-new']);
 });
